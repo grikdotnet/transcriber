@@ -204,6 +204,7 @@ def test_qwen_response_exposes_ordered_authoritative_token_values_after_initial_
         )
     )
 
+    assert result.language == "English"
     assert [
         (token.token_id, token.text, token.log_probability) for token in result.tokens
     ] == [(102, "First ", -0.1), (103, "second", -0.2)]
@@ -220,6 +221,7 @@ def test_qwen_response_retains_an_initial_unicode_token_stream_without_a_control
         )
     )
 
+    assert result.language == "None"
     assert [(token.token_id, token.text, token.log_probability) for token in result.tokens] == [
         (9, "Привет ", -0.1),
         (10, "世界", -0.2),
@@ -253,6 +255,7 @@ def test_qwen_response_uses_authoritative_tokens_when_final_content_is_absent_or
 
     result = decode_qwen_response(payload)
 
+    assert result.language == "None"
     assert [(token.token_id, token.text, token.log_probability) for token in result.tokens] == [
         (1, "speech", -0.1)
     ]
@@ -270,6 +273,7 @@ def test_qwen_response_ignores_an_empty_token_without_reordering_neighboring_tok
         )
     )
 
+    assert result.language == "None"
     assert [(token.token_id, token.text, token.log_probability) for token in result.tokens] == [
         (1, "first", -0.1),
         (3, "third", -0.3),
@@ -286,23 +290,28 @@ def test_qwen_response_discards_initial_language_none_prefix_as_an_empty_success
         )
     )
 
+    assert result.language == "None"
     assert result.tokens == ()
 
 
-def test_qwen_response_retains_mixed_control_and_transcript_text_with_its_original_score() -> None:
+@pytest.mark.parametrize("language", ("English", "None", "eNgLiSh", " Français 中文 ", "   "))
+def test_qwen_response_retains_mixed_control_and_transcript_text_with_its_original_score(
+    language: str,
+) -> None:
     result = decode_qwen_response(
         _successful_qwen_response(
             content="different final content",
             probability_content=[
                 {
                     "id": 21,
-                    "token": "language English<asr_text>Retained transcript",
+                    "token": f"language {language}<asr_text>Retained transcript",
                     "logprob": -0.7,
                 }
             ],
         )
     )
 
+    assert result.language == language
     assert [(token.token_id, token.text, token.log_probability) for token in result.tokens] == [
         (21, "Retained transcript", -0.7)
     ]
@@ -319,6 +328,7 @@ def test_qwen_response_retains_a_later_language_marker_as_literal_transcript_tex
         )
     )
 
+    assert result.language == "English"
     assert [(token.token_id, token.text, token.log_probability) for token in result.tokens] == [
         (1, "First ", -0.1),
         (2, "language Russian<asr_text>second", -0.2),
@@ -336,12 +346,13 @@ def test_qwen_success_without_exposed_probability_tokens_is_an_empty_result(
 ) -> None:
     result = decode_qwen_response(
         _successful_qwen_response(
-            content="final assistant content does not infer tokens",
+            content="language French<asr_text>final content does not infer tokens",
             include_logprobs=include_logprobs,
             include_probability_content=include_probability_content,
         )
     )
 
+    assert result.language == "None"
     assert result.tokens == ()
 
 
@@ -426,6 +437,8 @@ def test_qwen_response_rejects_malformed_initial_metadata(token_text: str) -> No
     (
         "language English",
         "language English transcript",
+        "language English\rlabel<asr_text>speech",
+        "language English\nlabel<asr_text>speech",
     ),
 )
 def test_qwen_response_retains_language_looking_text_without_a_complete_initial_prefix(
@@ -438,6 +451,7 @@ def test_qwen_response_retains_language_looking_text_without_a_complete_initial_
         )
     )
 
+    assert result.language == "None"
     assert [(token.token_id, token.text, token.log_probability) for token in result.tokens] == [
         (1, token_text, -0.1)
     ]

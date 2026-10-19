@@ -17,7 +17,11 @@ from tests.support.asr import (
 from tests.support.call_log import CallLog
 from transcriber.domain.manifest import SegmentManifest, encode_manifest
 from transcriber.infrastructure.asr_files import AsrTaskFilesFailure
-from transcriber.infrastructure.execution_provider import ExecutionProviderFailure, RecognitionToken
+from transcriber.infrastructure.execution_provider import (
+    ExecutionProviderFailure,
+    RecognitionResult,
+    RecognitionToken,
+)
 from transcriber.protocol.asr_cli import AsrCommand, AsrFailure, AsrProgress, AsrSuccess
 from transcriber.service.recognize_segments import RecognizeSegments
 
@@ -64,7 +68,14 @@ def test_recognizes_segments_in_manifest_order_without_separators_or_trimming(
     segment_count = len(segment_texts)
     manifest = make_segment_manifest(*(10 for _ in range(segment_count)))
     files = _Files(encode_manifest(manifest), log)
-    provider = ControlledExecutionProvider(tuple(_tokens(text) for text in segment_texts), log)
+    languages = ("English", "Français", "None")
+    provider = ControlledExecutionProvider(
+        tuple(
+            RecognitionResult(tokens=_tokens(text), language=language)
+            for text, language in zip(segment_texts, languages, strict=True)
+        ),
+        log,
+    )
     progress: list[AsrProgress] = []
     service = RecognizeSegments(
         read_manifest_file=files.read_manifest,
@@ -103,12 +114,22 @@ def test_recognizes_segments_in_manifest_order_without_separators_or_trimming(
         (
             tmp_path,
             "controlled-asr",
-            b'{"text":['
-            + b",".join(
-                b'{"text":' + json.dumps(text, ensure_ascii=False).encode() + b',"probability":0.9}'
-                for text in segment_texts
-            )
-            + b"]}\n",
+            (
+                json.dumps(
+                    {
+                        "segments": {
+                            f"segment-{index:04d}": {
+                                "language": languages[index],
+                                "spans": [{"span": text, "confidence": 0.9}],
+                            }
+                            for index, text in enumerate(segment_texts)
+                        }
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+                + "\n"
+            ).encode(),
         )
     ]
     assert log.events[-2:] == ("provider.stop", "transcript.publish")
@@ -390,15 +411,18 @@ def test_translates_every_remaining_closed_failure_stage(
     provider = ControlledExecutionProvider((_tokens("recognized"),), log)
 
     if operation == "task-directory":
+
         def read_manifest(_: Path) -> bytes:
             raise FileNotFoundError
     else:
         read_manifest = files.read_manifest
 
     if operation == "segment-manifest":
+
         def decode_manifest(_: bytes) -> SegmentManifest:
             raise ValueError("bad manifest")
     else:
+
         def decode_manifest(content: bytes) -> SegmentManifest:
             return _decode(content, log)
 
@@ -412,11 +436,13 @@ def test_translates_every_remaining_closed_failure_stage(
             log,
         )
         provider.session._responses = iter(())
+
         def start_failure(*, readiness_timeout_seconds: float) -> None:
             log.record("provider.start")
             raise ExecutionProviderFailure(
                 message="provider startup failed", diagnostic="bind denied"
             )
+
         provider.session._start = start_failure  # type: ignore[method-assign]
     elif operation == "provider-response":
         provider = ControlledExecutionProvider(
@@ -429,6 +455,7 @@ def test_translates_every_remaining_closed_failure_stage(
         )
 
     if operation == "transcript":
+
         def publish(_: Path, __: str, ___: bytes) -> Path:
             log.record("transcript.publish")
             raise OSError("disk full")
@@ -514,11 +541,13 @@ def test_generic_provider_errors_use_one_safe_message_without_segment_or_diagnos
     provider = ControlledExecutionProvider((RuntimeError("private provider detail"),), log)
 
     if operation == "create":
+
         def create(*_: object, **__: object) -> object:
             raise RuntimeError("private provider detail")
 
         provider.create = create  # type: ignore[method-assign]
     elif operation == "start":
+
         def start(*_: object, **__: object) -> object:
             log.record("provider.start")
             raise RuntimeError("private provider detail")
@@ -584,9 +613,7 @@ def test_cleanup_failure_overrides_progress_callback_error_without_reraising_cal
 
     def fail_stop(*_: object, **__: object) -> object:
         log.record("provider.stop")
-        raise ExecutionProviderFailure(
-            message="provider response failed", diagnostic="reap failed"
-        )
+        raise ExecutionProviderFailure(message="provider response failed", diagnostic="reap failed")
 
     provider.session._stop = fail_stop  # type: ignore[method-assign]
     service = RecognizeSegments(
@@ -654,9 +681,7 @@ def test_cleanup_failure_prevents_transcript_publication_and_retains_prior_bytes
 
     def fail_stop(*_: object, **__: object) -> object:
         log.record("provider.stop")
-        raise ExecutionProviderFailure(
-            message="provider cleanup failed", diagnostic="reap failed"
-        )
+        raise ExecutionProviderFailure(message="provider cleanup failed", diagnostic="reap failed")
 
     def publish(_: Path, __: str, content: bytes) -> Path:
         log.record("transcript.publish")

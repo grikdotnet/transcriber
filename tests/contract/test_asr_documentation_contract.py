@@ -42,3 +42,15 @@ def test_asr_documents_state_the_public_command_contract(relative_path: str) -> 
     assert "| `2`" in text
     assert "does not download model artifacts or Execution Providers" in text
     assert "does not build an" in text
+
+
+@pytest.mark.parametrize("relative_path", ("README.md", "docs/cli.md"))
+def test_current_asr_documents_describe_segment_transcripts(relative_path: str) -> None:
+    text = (REPOSITORY_ROOT / relative_path).read_text(encoding="utf-8")
+    assert '"segments"' in text
+    assert '"language":"None","spans":[]' in text
+    assert '"span":"é","confidence":0.7' in text
+    assert "filename stem" in text
+    assert "exact provider label" in text
+    assert "replaces" in text
+    assert "005-asr-segment-json/contracts/transcript-json.md" in text

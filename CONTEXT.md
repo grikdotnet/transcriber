@@ -67,10 +67,19 @@ probability of its contributing recognition tokens.
 _Avoid_: Unit, character, word
 
 **Transcript**:
-The ordered collection of scored normalization spans assembled from speech segments recognized in
+The ordered collection of Segment Transcripts assembled from Speech Segments recognized in
 Segment Manifest order. Text is derived by concatenating the spans' normalized text rather than
 stored as a second source of truth.
 _Avoid_: ASR output, transcription result
+
+**Segment Transcript**:
+The recognized language and ordered scored Normalization Spans associated with one Speech Segment.
+_Avoid_: Segment, utterance, chunk result
+
+**Recognized Language**:
+The language label reported by the ASR provider for one Speech Segment. A Speech Segment
+containing multiple languages retains the single reported label.
+_Avoid_: Requested language, inferred language
 
 **Diarization**:
 The assignment of speaker identities to speech regions on the complete Canonical Audio timeline.

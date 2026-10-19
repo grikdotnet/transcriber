@@ -70,9 +70,10 @@ class QwenRecognitionToken:
 
 @dataclass(frozen=True, slots=True)
 class QwenRecognitionResult:
-    """The ordered transcript tokens from one completed Qwen response."""
+    """The language and ordered transcript tokens from one completed Qwen response."""
 
     tokens: tuple[QwenRecognitionToken, ...]
+    language: str
 
 
 def encode_qwen_request(*, audio_path: Path, recognition_context: str, language: str) -> bytes:
@@ -193,25 +194,25 @@ def _contains_unpermitted_non_finite_json_constant(
     return False
 
 
-def _discard_initial_language_prefix(
+def _extract_initial_language_prefix(
     tokens: tuple[QwenRecognitionToken, ...],
-) -> tuple[QwenRecognitionToken, ...]:
-    """Discard Qwen's one leading language marker while retaining token provenance."""
+) -> QwenRecognitionResult:
+    """Extract Qwen's leading language label while retaining token provenance."""
     source_text = "".join(token.text for token in tokens)
     language_prefix = "language "
     if source_text.startswith(_ASR_TEXT_MARKER):
         raise QwenProviderResponseError("provider response has malformed initial metadata")
     if not source_text.startswith(language_prefix):
-        return tokens
+        return QwenRecognitionResult(tokens=tokens, language="None")
 
     marker_index = source_text.find(_ASR_TEXT_MARKER, len(language_prefix))
     if marker_index < 0:
-        return tokens
+        return QwenRecognitionResult(tokens=tokens, language="None")
     language_value = source_text[len(language_prefix) : marker_index]
     if not language_value:
         raise QwenProviderResponseError("provider response has malformed initial metadata")
     if "\r" in language_value or "\n" in language_value:
-        return tokens
+        return QwenRecognitionResult(tokens=tokens, language="None")
 
     remaining_prefix_length = marker_index + len(_ASR_TEXT_MARKER)
     retained_tokens: list[QwenRecognitionToken] = []
@@ -228,7 +229,7 @@ def _discard_initial_language_prefix(
             retained_tokens.append(
                 QwenRecognitionToken(token.token_id, retained_text, token.log_probability)
             )
-    return tuple(retained_tokens)
+    return QwenRecognitionResult(tokens=tuple(retained_tokens), language=language_value)
 
 
 def decode_qwen_response(payload: bytes) -> QwenRecognitionResult:
@@ -256,12 +257,12 @@ def decode_qwen_response(payload: bytes) -> QwenRecognitionResult:
     if choice.get("finish_reason") != "stop":
         raise QwenProviderResponseError("provider response must complete with finish reason stop")
     if "logprobs" not in choice:
-        return QwenRecognitionResult(())
+        return QwenRecognitionResult(tokens=(), language="None")
     logprobs = choice["logprobs"]
     if not isinstance(logprobs, dict):
         raise QwenProviderResponseError("provider response log probabilities must be an object")
     if "content" not in logprobs:
-        return QwenRecognitionResult(())
+        return QwenRecognitionResult(tokens=(), language="None")
     probability_content = logprobs["content"]
     if not isinstance(probability_content, list):
         raise QwenProviderResponseError("provider response token list must be an array")
@@ -276,7 +277,7 @@ def decode_qwen_response(payload: bytes) -> QwenRecognitionResult:
     ):
         raise QwenProviderResponseError("provider response must not contain non-finite JSON values")
     non_empty_tokens = tuple(token for token in tokens if token.text)
-    return QwenRecognitionResult(_discard_initial_language_prefix(non_empty_tokens))
+    return _extract_initial_language_prefix(non_empty_tokens)
 
 
 def extract_qwen_error_message(payload: bytes) -> str | None:

@@ -98,16 +98,21 @@ For model `qwen3-asr-1.7b`, a successful command atomically publishes:
 TASK_WORK_DIRECTORY/transcripts-qwen3-asr-1.7b/transcript.json
 ```
 
-`transcript.json` is compact UTF-8 JSON with one final LF. Its top-level object has exactly one
-`text` member containing an ordered array. Each array entry has exactly `text` (NFKC-normalized
-text) and `probability` (a finite number from `0` through `1`), in that order. For example:
+`transcript.json` is compact UTF-8 JSON with one final LF and exactly one top-level
+`segments` object. Each filename stem
+identifies a Segment Transcript in manifest order. Each Segment Transcript contains `language`
+and ordered `spans`; each span has NFKC-normalized `span` text and finite `confidence` from
+`0` through `1`:
 
 ```json
-{"text":[{"text":"é","probability":0.7},{"text":".","probability":0.7}]}
+{"segments":{"segment-0000":{"language":"English","spans":[{"span":"é","confidence":0.7},{"span":".","confidence":0.7}]},"segment-0001":{"language":"None","spans":[]}}}
 ```
 
-Concatenate entry text without adding separators to reconstruct the normalized transcript.
-`transcript.txt` is neither published nor updated.
+Recognized Language preserves the exact provider label, independently of the requested language.
+A missing initial provider marker uses the string `"None"`. Empty Speech Segments remain present
+with empty span arrays, retaining any reported language. Concatenate span text in segment and
+span order without separators to reconstruct the normalized transcript. A successful rerun
+replaces the complete artifact at the same path. `transcript.txt` is neither published nor updated.
 
 ### Examples
 
@@ -136,7 +141,7 @@ uv run transcriber-asr --help
 
 The command grammar, prerequisites, progress output, failure output, and exit statuses are
 documented in [the segment ASR CLI contract](../specs/002-segment-asr/contracts/cli.md). The
-published artifact is defined by [the structured Transcript contract](../specs/003-normalized-token-json/contracts/transcript-json.md).
+published artifact is defined by [the structured Transcript contract](../specs/005-asr-segment-json/contracts/transcript-json.md).
 `transcriber-asr` does not download model artifacts or Execution Providers and does not build an
 Execution Provider.
 

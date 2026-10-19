@@ -2,23 +2,31 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 import icu
 import pytest
 
-from transcriber.domain.transcript import Transcript
+from transcriber.domain.transcript import SegmentTranscript, Transcript
 
 _NFKC = icu.Normalizer2.getNFKCInstance()
 _PENDING_SOURCE_SPAN_BYTE_LIMIT = 16_384
 _NON_BOUNDARY_COMBINING_ACUTE = "\u0301"
 
 
-def _append_segment(transcript: Transcript, *tokens: tuple[str, float]) -> None:
+def _append_segment(
+    transcript: Transcript,
+    *tokens: tuple[str, float],
+    segment_id: str | None = None,
+    language: str = "None",
+) -> None:
     """Append one provider-complete Speech Segment through the Domain seam."""
     for text, log_probability in tokens:
         transcript.append_token(text, log_probability)
-    transcript.finish_segment()
+    transcript.finish_segment(
+        segment_id=segment_id or f"segment-{len(transcript.segments):04d}", language=language
+    )
 
 
 def _installed_icu_spans(*tokens: tuple[str, float]) -> list[tuple[str, float]]:
@@ -105,7 +113,9 @@ def test_segment_without_text_publishes_no_normalization_span(
 
     assert transcript.spans == ()
     assert transcript.text == ""
-    assert transcript.encode() == b'{"text":[]}\n'
+    assert transcript.encode() == (
+        b'{"segments":{"segment-0000":{"language":"None","spans":[]}}}\n'
+    )
 
 
 def test_flushes_each_speech_segment_before_the_next_segment_can_compose_with_it() -> None:
@@ -168,15 +178,38 @@ def test_recognition_context_uses_only_unicode_whitespace_as_a_boundary(
     assert transcript.recognition_context(limit) == expected_context
 
 
-def test_encodes_compact_two_field_utf8_json_with_one_final_line_feed() -> None:
+def test_encodes_ordered_segment_transcripts_with_exact_labels_and_empty_spans() -> None:
     transcript = Transcript()
 
-    _append_segment(transcript, ("e", math.log(0.9)), ("\u0301.", math.log(0.7)))
+    _append_segment(
+        transcript,
+        ("e", math.log(0.9)),
+        ("\u0301.", math.log(0.7)),
+        segment_id="segment-9999",
+        language=" Énglish ",
+    )
+    _append_segment(transcript, segment_id="segment-10000", language="None")
+    _append_segment(
+        transcript, ("ﬁ", math.log(0.8)), segment_id="segment-10001", language="Français"
+    )
 
     assert transcript.encode() == (
-        b'{"text":[{"text":"\xc3\xa9","probability":0.7},'
-        b'{"text":".","probability":0.7}]}\n'
+        '{"segments":{"segment-9999":{"language":" Énglish ","spans":['
+        '{"span":"é","confidence":0.7},{"span":".","confidence":0.7}]},'
+        '"segment-10000":{"language":"None","spans":[]},'
+        '"segment-10001":{"language":"Français","spans":['
+        '{"span":"fi","confidence":0.8}]}}}\n'
+    ).encode()
+    assert list(json.loads(transcript.encode())["segments"]) == [
+        "segment-9999", "segment-10000", "segment-10001"
+    ]
+    assert transcript.segments == (
+        SegmentTranscript("segment-9999", " Énglish ", transcript.spans[:2]),
+        SegmentTranscript("segment-10000", "None", ()),
+        SegmentTranscript("segment-10001", "Français", transcript.spans[2:]),
     )
+    assert transcript.text == "é.fi"
+    assert transcript.recognition_context() == "é.fi"
 
 
 def test_accepts_a_pending_source_span_at_the_exact_utf8_byte_limit() -> None:
@@ -200,7 +233,7 @@ def test_rejects_a_non_boundary_code_point_that_exceeds_the_pending_span_byte_li
     with pytest.raises(ValueError, match="16,384"):
         transcript.append_token(_NON_BOUNDARY_COMBINING_ACUTE, math.log(0.8))
 
-    transcript.finish_segment()
+    transcript.finish_segment(segment_id="segment-0000", language="None")
 
     assert transcript.text == source_text
 

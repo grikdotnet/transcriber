@@ -77,20 +77,25 @@ constant total). Success ends with
 
 For model `qwen3-asr-1.7b`, the successful artifact is
 `TASK_WORK_DIRECTORY/transcripts-qwen3-asr-1.7b/transcript.json`. The file is compact UTF-8 JSON
-with one final LF and exactly one top-level `text` array. Each entry has exactly `text`
-(NFKC-normalized text) and `probability` (a finite number from `0` through `1`), in that order:
+with one final LF and exactly one top-level `segments` object. Each filename stem
+identifies a Segment Transcript in manifest order. Each Segment Transcript contains `language`
+and ordered `spans`; each span has NFKC-normalized `span` text and finite `confidence` from
+`0` through `1`:
 
 ```json
-{"text":[{"text":"é","probability":0.7},{"text":".","probability":0.7}]}
+{"segments":{"segment-0000":{"language":"English","spans":[{"span":"é","confidence":0.7},{"span":".","confidence":0.7}]},"segment-0001":{"language":"None","spans":[]}}}
 ```
 
-Concatenate entry text without adding separators to reconstruct the normalized transcript.
-`transcript.txt` is neither published nor updated.
+Recognized Language preserves the exact provider label, independently of the requested language.
+A missing initial provider marker uses the string `"None"`. Empty Speech Segments remain present
+with empty span arrays, retaining any reported language. Concatenate span text in segment and
+span order without separators to reconstruct the normalized transcript. A successful rerun
+replaces the complete artifact at the same path. `transcript.txt` is neither published nor updated.
 
 `transcriber-asr` does not download model artifacts or Execution Providers and does not build an
 Execution Provider: the fixed supplied ASR prerequisites require no download or build procedure.
 See the [ASR CLI contract](specs/002-segment-asr/contracts/cli.md) for command behavior and the
-[structured Transcript contract](specs/003-normalized-token-json/contracts/transcript-json.md) for
+[structured Transcript contract](specs/005-asr-segment-json/contracts/transcript-json.md) for
 publication rules.
 
 ## Speaker diarization

@@ -20,11 +20,21 @@ class NormalizationSpan:
     probability: float
 
 
+@dataclass(frozen=True)
+class SegmentTranscript:
+    """One completed Speech Segment with its exact language and scored spans."""
+
+    segment_id: str
+    language: str
+    spans: tuple[NormalizationSpan, ...]
+
+
 class Transcript:
     """Accumulate scored, normalized spans in Speech Segment order."""
 
     def __init__(self) -> None:
-        self._spans: list[NormalizationSpan] = []
+        self._segments: list[SegmentTranscript] = []
+        self._current_spans: list[NormalizationSpan] = []
         self._pending_source: list[str] = []
         self._pending_log_probabilities: list[float] = []
         self._pending_source_byte_count = 0
@@ -44,19 +54,26 @@ class Transcript:
             self._pending_log_probabilities.append(log_probability)
             self._pending_source_byte_count += code_point_byte_count
 
-    def finish_segment(self) -> None:
+    def finish_segment(self, *, segment_id: str, language: str) -> None:
         """Complete the current Speech Segment before processing the next one."""
         self._flush_pending_span()
+        self._segments.append(SegmentTranscript(segment_id, language, tuple(self._current_spans)))
+        self._current_spans.clear()
+
+    @property
+    def segments(self) -> tuple[SegmentTranscript, ...]:
+        """Return completed Segment Transcripts in Speech Segment order."""
+        return tuple(self._segments)
 
     @property
     def spans(self) -> tuple[NormalizationSpan, ...]:
         """Return the ordered published Normalization Spans."""
-        return tuple(self._spans)
+        return tuple(span for segment in self._segments for span in segment.spans)
 
     @property
     def text(self) -> str:
         """Return normalized span text without introducing separators."""
-        return "".join(span.text for span in self._spans)
+        return "".join(span.text for segment in self._segments for span in segment.spans)
 
     def recognition_context(self, limit: int = 2048) -> str:
         """Return recent normalized transcript text for the next Speech Segment."""
@@ -77,9 +94,16 @@ class Transcript:
     def encode(self) -> bytes:
         """Return compact UTF-8 Structured Transcript JSON with one final line feed."""
         document = {
-            "text": [
-                {"text": span.text, "probability": span.probability} for span in self._spans
-            ]
+            "segments": {
+                segment.segment_id: {
+                    "language": segment.language,
+                    "spans": [
+                        {"span": span.text, "confidence": span.probability}
+                        for span in segment.spans
+                    ],
+                }
+                for segment in self._segments
+            }
         }
         return (json.dumps(document, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
 
@@ -90,7 +114,7 @@ class Transcript:
         normalized_text = _NFKC.normalize("".join(self._pending_source))
         if normalized_text:
             probability = math.exp(min(self._pending_log_probabilities))
-            self._spans.append(NormalizationSpan(normalized_text, probability))
+            self._current_spans.append(NormalizationSpan(normalized_text, probability))
         self._pending_source.clear()
         self._pending_log_probabilities.clear()
         self._pending_source_byte_count = 0

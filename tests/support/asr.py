@@ -49,7 +49,9 @@ class ControlledExecutionProvider:
     """Provider factory that records one task-owned session creation."""
 
     def __init__(
-        self, responses: tuple[tuple[RecognitionToken, ...] | Exception, ...], log: CallLog
+        self,
+        responses: tuple[tuple[RecognitionToken, ...] | RecognitionResult | Exception, ...],
+        log: CallLog,
     ) -> None:
         self._responses = iter(responses)
         self._log = log
@@ -66,7 +68,9 @@ class ControlledExecutionProviderSession(ExecutionProviderSession):
     """Started-session double that records ordered recognition requests."""
 
     def __init__(
-        self, responses: Iterator[tuple[RecognitionToken, ...] | Exception], log: CallLog
+        self,
+        responses: Iterator[tuple[RecognitionToken, ...] | RecognitionResult | Exception],
+        log: CallLog,
     ) -> None:
         super().__init__()
         self._responses = responses
@@ -84,7 +88,11 @@ class ControlledExecutionProviderSession(ExecutionProviderSession):
         response = next(self._responses)
         if isinstance(response, Exception):
             raise response
-        return RecognitionResult(tokens=response)
+        return (
+            response
+            if isinstance(response, RecognitionResult)
+            else RecognitionResult(tokens=response, language="None")
+        )
 
     def _stop(self, *, graceful_timeout_seconds: float, force_timeout_seconds: float) -> None:
         self._log.record("provider.stop")

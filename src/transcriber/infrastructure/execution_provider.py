@@ -58,8 +58,16 @@ class RecognitionResult:
     """An ordered provider-neutral recognition result for one Speech Segment."""
 
     tokens: tuple[RecognitionToken, ...]
+    language: str
 
     def __post_init__(self) -> None:
+        if (
+            not isinstance(self.language, str)
+            or not self.language
+            or "\r" in self.language
+            or "\n" in self.language
+        ):
+            raise ValueError("language must be non-empty text without CR/LF")
         if not isinstance(self.tokens, tuple):
             raise ValueError("tokens must be a tuple")
         if not all(isinstance(token, RecognitionToken) for token in self.tokens):

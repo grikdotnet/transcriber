@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from transcriber.domain.manifest import SegmentManifest
@@ -123,7 +123,10 @@ class RecognizeSegments:
                 )
                 for token in recognition_result.tokens:
                     transcript.append_token(token.text, token.log_probability)
-                transcript.finish_segment()
+                transcript.finish_segment(
+                    segment_id=PurePosixPath(segment.path).stem,
+                    language=recognition_result.language,
+                )
                 try:
                     self._progress(
                         AsrProgress(

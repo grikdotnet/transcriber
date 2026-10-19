@@ -122,6 +122,7 @@ def test_qwen_response_wrapper_maps_ordered_protocol_tokens_to_provider_result(
 ) -> None:
     captured_provider_arguments: dict[str, object] = {}
     protocol_result = QwenRecognitionResult(
+        language="Français",
         tokens=(
             QwenRecognitionToken(token_id=71, text="first", log_probability=-0.2),
             QwenRecognitionToken(token_id=72, text=" second", log_probability=-1.3),
@@ -149,6 +150,7 @@ def test_qwen_response_wrapper_maps_ordered_protocol_tokens_to_provider_result(
     assert callable(decode_response)
     result = decode_response(b"provider response")
     assert isinstance(result, RecognitionResult)
+    assert result.language == "Français"
     assert all(isinstance(token, RecognitionToken) for token in result.tokens)
     assert tuple(
         (token.token_id, token.text, token.log_probability) for token in result.tokens

@@ -55,13 +55,14 @@ def test_recognition_result_preserves_ordered_tokens() -> None:
     first_token = RecognitionToken(token_id=7, text="first ", log_probability=-0.1)
     second_token = RecognitionToken(token_id=11, text="次", log_probability=-1.5)
 
-    result = RecognitionResult(tokens=(first_token, second_token))
+    result = RecognitionResult(tokens=(first_token, second_token), language="English")
 
+    assert result.language == "English"
     assert result.tokens == (first_token, second_token)
 
 
 def test_recognition_result_represents_an_empty_success() -> None:
-    result = RecognitionResult(tokens=())
+    result = RecognitionResult(tokens=(), language="None")
 
     assert result.tokens == ()
 
@@ -90,7 +91,7 @@ def test_recognition_token_rejects_invalid_provider_values(
 
 
 def test_fresh_session_rejects_recognition_until_started() -> None:
-    session = ControlledSession(RecognitionResult(tokens=()))
+    session = ControlledSession(RecognitionResult(tokens=(), language="None"))
     request = RecognitionRequest(
         segment_index=0,
         audio_path=Path("/task/segments/segment-0000.wav"),
@@ -105,7 +106,7 @@ def test_fresh_session_rejects_recognition_until_started() -> None:
 
 
 def test_started_session_returns_empty_successful_text() -> None:
-    session = ControlledSession(RecognitionResult(tokens=()))
+    session = ControlledSession(RecognitionResult(tokens=(), language="None"))
     request = RecognitionRequest(
         segment_index=2,
         audio_path=Path("/task/segments/segment-0002.wav"),
@@ -122,7 +123,7 @@ def test_started_session_returns_empty_successful_text() -> None:
 
 
 def test_start_is_allowed_once_and_stop_is_idempotent() -> None:
-    session = ControlledSession(RecognitionResult(tokens=()))
+    session = ControlledSession(RecognitionResult(tokens=(), language="None"))
 
     session.start()
 
@@ -198,3 +199,14 @@ def test_recognition_request_rejects_context_beyond_the_code_point_limit() -> No
             recognition_context="甲" * 2049,
             language="auto",
         )
+
+
+@pytest.mark.parametrize("language", ("None", "English", " Français 中文 ", "   "))
+def test_recognition_result_preserves_exact_language(language: str) -> None:
+    assert RecognitionResult(tokens=(), language=language).language == language
+
+
+@pytest.mark.parametrize("language", (None, 17, "", "English\rFrench", "English\nFrench"))
+def test_recognition_result_rejects_invalid_language(language: object) -> None:
+    with pytest.raises(ValueError, match="language"):
+        RecognitionResult(tokens=(), language=language)  # type: ignore[arg-type]

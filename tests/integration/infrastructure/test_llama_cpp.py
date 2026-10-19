@@ -116,7 +116,7 @@ def _provider(
         process_starter=starter or ManagedProcessStarterDouble(ManagedProcessDouble()),
         transport=transport,
         encode_request=lambda _request: b"request",
-        decode_response=lambda _payload: RecognitionResult(tokens=()),
+        decode_response=lambda _payload: RecognitionResult(language="None", tokens=()),
         endpoint_port=ports or (lambda: 43127),
         monotonic_clock=clock,
         sleeper=clock.sleep,
@@ -133,8 +133,7 @@ def test_readiness_deadline_uses_injected_clock_without_wall_clock_sleep() -> No
 
     assert clock.now == 60.0
     assert all(
-        host == "127.0.0.1" and timeout <= 60.0
-        for host, _, timeout in transport.health_calls
+        host == "127.0.0.1" and timeout <= 60.0 for host, _, timeout in transport.health_calls
     )
 
 
@@ -168,9 +167,7 @@ def test_request_deadline_uses_injected_clock_and_preserves_loopback_only_transp
     session.start()
 
     with pytest.raises(Exception, match="recognition request timed out"):
-        session.recognize(
-            RecognitionRequest(0, SEGMENT_ROOT / "segment-0000.wav", "", "auto")
-        )
+        session.recognize(RecognitionRequest(0, SEGMENT_ROOT / "segment-0000.wav", "", "auto"))
 
     assert clock.now == 180.0
     assert transport.recognition_calls == [("127.0.0.1", 43127, b"request", 180.0)]
@@ -244,16 +241,16 @@ def test_request_encoder_receives_recognition_request_and_decoder_returns_ordere
         process_starter=ManagedProcessStarterDouble(ManagedProcessDouble()),
         transport=transport,
         encode_request=lambda request: encoded_requests.append(request) or b"encoded request",
-        decode_response=lambda response: decoded_responses.append(response)
-        or RecognitionResult(tokens=decoded_tokens),
+        decode_response=lambda response: (
+            decoded_responses.append(response)
+            or RecognitionResult(language="None", tokens=decoded_tokens)
+        ),
         endpoint_port=lambda: 43127,
         monotonic_clock=clock,
         sleeper=clock.sleep,
     )
     session = provider.create(segment_root=SEGMENT_ROOT)
-    request = RecognitionRequest(
-        0, SEGMENT_ROOT / "segment-0000.wav", "", "pt-BR"
-    )
+    request = RecognitionRequest(0, SEGMENT_ROOT / "segment-0000.wav", "", "pt-BR")
 
     session.start()
     result = session.recognize(request)
@@ -278,7 +275,7 @@ def test_request_encoder_failure_sends_no_recognition_http_request() -> None:
         process_starter=ManagedProcessStarterDouble(ManagedProcessDouble()),
         transport=transport,
         encode_request=reject_request,
-        decode_response=lambda _payload: RecognitionResult(tokens=()),
+        decode_response=lambda _payload: RecognitionResult(language="None", tokens=()),
         endpoint_port=lambda: 43127,
         monotonic_clock=clock,
         sleeper=clock.sleep,
@@ -287,9 +284,7 @@ def test_request_encoder_failure_sends_no_recognition_http_request() -> None:
     session.start()
 
     with pytest.raises(ExecutionProviderFailure) as raised:
-        session.recognize(
-            RecognitionRequest(0, SEGMENT_ROOT / "segment-0000.wav", "", "cy")
-        )
+        session.recognize(RecognitionRequest(0, SEGMENT_ROOT / "segment-0000.wav", "", "cy"))
 
     assert raised.value.message == "Qwen ASR does not support language tag: cy"
     assert transport.recognition_calls == []
@@ -483,7 +478,8 @@ def test_session_starts_one_loopback_server_recognizes_sequentially_and_reaps_no
     encoded_requests: list[RecognitionRequest] = []
     decoded_responses: list[bytes] = []
     decoded_result = RecognitionResult(
-        tokens=(RecognitionToken(token_id=1, text="recognized text", log_probability=-0.1),)
+        language="None",
+        tokens=(RecognitionToken(token_id=1, text="recognized text", log_probability=-0.1),),
     )
     provider = LlamaCppExecutionProvider(
         executable=EXECUTABLE,

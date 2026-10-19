@@ -111,8 +111,10 @@ def _write_controlled_task(tmp_path: Path, segment_count: int) -> Path:
     return task_work_directory
 
 
-def _application_for_qwen_response(response: bytes) -> application.Application:
+def _application_for_qwen_response(response: bytes | tuple[bytes, ...]) -> application.Application:
     """Run controlled Qwen bytes through llama.cpp and Transcript publication."""
+
+    responses = iter((response,) if isinstance(response, bytes) else response)
 
     class ControlledLoopbackTransport:
         def health(self, *, host: str, port: int, timeout_seconds: float) -> bool:
@@ -124,15 +126,16 @@ def _application_for_qwen_response(response: bytes) -> application.Application:
         ) -> bytes:
             assert (host, port, timeout_seconds) == ("127.0.0.1", 43127, 180.0)
             assert json.loads(payload)["logprobs"] is True
-            return response
+            return next(responses)
 
     def decode_response(payload: bytes) -> RecognitionResult:
         qwen_result = decode_qwen_response(payload)
         return RecognitionResult(
+            language=qwen_result.language,
             tokens=tuple(
                 RecognitionToken(token.token_id, token.text, token.log_probability)
                 for token in qwen_result.tokens
-            )
+            ),
         )
 
     provider = LlamaCppExecutionProvider(
@@ -177,18 +180,23 @@ def test_asr_command_recognizes_each_speech_segment_once_in_manifest_order(
 
     transcript = task_work_directory / "transcripts-qwen3-asr-1.7b" / "transcript.json"
     expected_document = {
-        "text": [
-            span
-            for _ in range(segment_count)
-            for span in (
-                {"text": "é", "probability": 0.7},
-                {"text": ".", "probability": 0.7},
-            )
-        ]
+        "segments": {
+            f"segment-{index:04d}": {
+                "language": "None",
+                "spans": [
+                    {"span": "é", "confidence": 0.7},
+                    {"span": ".", "confidence": 0.7},
+                ],
+            }
+            for index in range(segment_count)
+        }
     }
-    assert transcript.read_bytes() == (
-        json.dumps(expected_document, ensure_ascii=False, separators=(",", ":")) + "\n"
-    ).encode()
+    assert (
+        transcript.read_bytes()
+        == (
+            json.dumps(expected_document, ensure_ascii=False, separators=(",", ":")) + "\n"
+        ).encode()
+    )
     assert json.loads(transcript.read_bytes()) == expected_document
     assert log.events == (
         "provider.create",
@@ -212,25 +220,53 @@ def test_asr_command_counts_an_empty_middle_result_without_a_transcript_separato
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     task_work_directory = _write_controlled_task(tmp_path, 3)
-    log = CallLog()
-    built = _controlled_application((" first", "", "last "), log)
+
+    def response(text: str) -> bytes:
+        return json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "ignored"},
+                        "finish_reason": "stop",
+                        "logprobs": {
+                            "content": []
+                            if not text
+                            else [{"id": 1, "token": text, "logprob": 0.0}]
+                        },
+                    }
+                ]
+            }
+        ).encode()
+
+    built = _application_for_qwen_response(
+        (
+            response("language English<asr_text> first"),
+            response(""),
+            response("language 日本語 <asr_text>last "),
+        )
+    )
     monkeypatch.setattr(asr_cli, "build_application", lambda **_: built)
 
-    assert asr_cli.main([str(task_work_directory), "--model", "qwen3-asr-1.7b"]) == 0
+    assert (
+        asr_cli.main([str(task_work_directory), "--model", "qwen3-asr-1.7b", "--language", "fr"])
+        == 0
+    )
 
     transcript = task_work_directory / "transcripts-qwen3-asr-1.7b" / "transcript.json"
     document = json.loads(transcript.read_bytes())
-    assert "".join(span["text"] for span in document["text"]) == " firstlast "
-    assert transcript.read_bytes().endswith(b"\n")
-    assert transcript.read_bytes() != b'{"text":[]}\n'
-    assert log.events == (
-        "provider.create",
-        "provider.start",
-        "provider.recognize.0",
-        "provider.recognize.1",
-        "provider.recognize.2",
-        "provider.stop",
+    segments = document["segments"]
+    assert list(segments) == ["segment-0000", "segment-0001", "segment-0002"]
+    assert [segment["language"] for segment in segments.values()] == ["English", "None", "日本語 "]
+    assert segments["segment-0001"]["spans"] == []
+    assert [
+        "".join(span["span"] for span in segment["spans"])
+        for segment in segments.values()
+    ] == [" first", "", "last "]
+    assert (
+        "".join(span["span"] for segment in segments.values() for span in segment["spans"])
+        == " firstlast "
     )
+    assert transcript.read_bytes().endswith(b"\n")
     assert capsys.readouterr() == (
         "recognized_segments=1 total_segments=3\n"
         "recognized_segments=2 total_segments=3\n"
@@ -252,7 +288,9 @@ def test_asr_command_publishes_the_exact_empty_structured_transcript(
     assert asr_cli.main([str(task_work_directory), "--model", "qwen3-asr-1.7b"]) == 0
 
     transcript = task_work_directory / "transcripts-qwen3-asr-1.7b" / "transcript.json"
-    assert transcript.read_bytes() == b'{"text":[]}\n'
+    assert (
+        transcript.read_bytes() == b'{"segments":{"segment-0000":{"language":"None","spans":[]}}}\n'
+    )
 
 
 @pytest.mark.parametrize(
@@ -276,7 +314,7 @@ def test_asr_command_publishes_the_exact_empty_structured_transcript(
                     }
                 ]
             },
-            '{"text":[{"text":"h","probability":0.8},{"text":"é","probability":0.8}]}\n'.encode(),
+            '{"segments":{"segment-0000":{"language":"English","spans":[{"span":"h","confidence":0.8},{"span":"é","confidence":0.8}]}}}\n'.encode(),
         ),
         (
             {
@@ -287,7 +325,23 @@ def test_asr_command_publishes_the_exact_empty_structured_transcript(
                     }
                 ]
             },
-            b'{"text":[]}\n',
+            b'{"segments":{"segment-0000":{"language":"None","spans":[]}}}\n',
+        ),
+        (
+            {
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "ignored"},
+                        "finish_reason": "stop",
+                        "logprobs": {
+                            "content": [
+                                {"id": 8, "token": "language Français<asr_text>", "logprob": 0.0}
+                            ]
+                        },
+                    }
+                ]
+            },
+            '{"segments":{"segment-0000":{"language":"Français","spans":[]}}}\n'.encode(),
         ),
     ),
 )
@@ -327,14 +381,18 @@ def test_asr_command_rerun_replaces_the_prior_complete_transcript(
     monkeypatch.setattr(asr_cli, "build_application", lambda **_: next(applications))
 
     assert asr_cli.main([str(task_work_directory), "--model", "qwen3-asr-1.7b"]) == 0
-    assert "".join(span["text"] for span in json.loads(transcript.read_bytes())["text"]) == (
-        "replacement one"
-    )
+    assert "".join(
+        span["span"]
+        for segment in json.loads(transcript.read_bytes())["segments"].values()
+        for span in segment["spans"]
+    ) == ("replacement one")
     assert asr_cli.main([str(task_work_directory), "--model", "qwen3-asr-1.7b"]) == 0
 
-    assert "".join(span["text"] for span in json.loads(transcript.read_bytes())["text"]) == (
-        "replacement two"
-    )
+    assert "".join(
+        span["span"]
+        for segment in json.loads(transcript.read_bytes())["segments"].values()
+        for span in segment["spans"]
+    ) == ("replacement two")
 
 
 def test_asr_command_supplies_exact_continuity_context_to_a_context_capable_model(
@@ -365,9 +423,7 @@ def test_asr_command_supplies_empty_context_to_a_context_disabled_model(
     task_work_directory = _write_controlled_task(tmp_path, 3)
     log = CallLog()
     provider = _controlled_provider(("first", "second", "third"), log)
-    built = _controlled_application(
-        (), log, context_supported=False, provider=provider
-    )
+    built = _controlled_application((), log, context_supported=False, provider=provider)
     monkeypatch.setattr(asr_cli, "build_application", lambda **_: built)
 
     assert asr_cli.main([str(task_work_directory), "--model", "qwen3-asr-1.7b"]) == 0
@@ -432,17 +488,9 @@ def test_asr_command_reports_unsupported_qwen_language_through_real_failure_flow
     transport = ControlledLoopbackTransport()
     provider = LlamaCppExecutionProvider(
         executable=REPOSITORY_ROOT / "vendor" / "llama-server",
-        model_path=(
-            REPOSITORY_ROOT
-            / "models"
-            / "qwen3-asr-1.7b"
-            / "Qwen3-ASR-1.7B-Q8_0.gguf"
-        ),
+        model_path=(REPOSITORY_ROOT / "models" / "qwen3-asr-1.7b" / "Qwen3-ASR-1.7B-Q8_0.gguf"),
         audio_projector_path=(
-            REPOSITORY_ROOT
-            / "models"
-            / "qwen3-asr-1.7b"
-            / "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf"
+            REPOSITORY_ROOT / "models" / "qwen3-asr-1.7b" / "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf"
         ),
         process_starter=ManagedProcessStarterDouble(process),
         transport=transport,
@@ -452,10 +500,11 @@ def test_asr_command_reports_unsupported_qwen_language_through_real_failure_flow
             language=request.language,
         ),
         decode_response=lambda payload: RecognitionResult(
+            language=decode_qwen_response(payload).language,
             tokens=tuple(
                 RecognitionToken(token.token_id, token.text, token.log_probability)
                 for token in decode_qwen_response(payload).tokens
-            )
+            ),
         ),
         endpoint_port=lambda: 43127,
         monotonic_clock=lambda: 0.0,
@@ -518,9 +567,7 @@ def test_asr_command_rejects_automatic_language_for_a_required_model_before_prov
 ) -> None:
     task_work_directory = _write_controlled_task(tmp_path, 1)
     log = CallLog()
-    built = _controlled_application(
-        ("unreachable",), log, language_behavior="required"
-    )
+    built = _controlled_application(("unreachable",), log, language_behavior="required")
     monkeypatch.setattr(asr_cli, "build_application", lambda **_: built)
 
     assert asr_cli.main([str(task_work_directory), "--model", "qwen3-asr-1.7b"]) == 2
@@ -540,19 +587,13 @@ def _qwen_response(
     }
     if include_finish_reason:
         choice["finish_reason"] = finish_reason
-    return json.dumps(
-        {
-            "choices": [choice]
-        }
-    ).encode()
+    return json.dumps({"choices": [choice]}).encode()
 
 
 @pytest.mark.parametrize(
     "response",
     (
-        _qwen_response(
-            probability_content=[{"id": 1, "token": "<asr_text>", "logprob": -0.1}]
-        ),
+        _qwen_response(probability_content=[{"id": 1, "token": "<asr_text>", "logprob": -0.1}]),
         _qwen_response(probability_content={}),
     ),
     ids=("malformed-initial-marker", "malformed-present-token-list"),
@@ -663,12 +704,14 @@ def test_asr_command_failure_matrix_preserves_complete_transcript_and_cleans_up(
     elif boundary == "segment-files":
         (task_work_directory / "segments" / "segment-0000.wav").unlink()
     elif boundary == "provider-create":
+
         def fail_create(*, segment_root: Path) -> NoReturn:
             del segment_root
             raise RuntimeError("controlled create failure")
 
         provider.create = fail_create  # type: ignore[method-assign]
     elif boundary == "provider-startup-deadline":
+
         def startup_deadline(*, readiness_timeout_seconds: float) -> None:
             assert readiness_timeout_seconds == 60.0
             log.record("provider.start")
@@ -676,6 +719,7 @@ def test_asr_command_failure_matrix_preserves_complete_transcript_and_cleans_up(
 
         provider.session._start = startup_deadline  # type: ignore[method-assign]
     elif boundary == "publication":
+
         def fail_replace(_: Path, __: Path) -> None:
             raise OSError("controlled replacement failure")
 
@@ -861,9 +905,11 @@ def test_second_valid_registration_uses_the_unchanged_transcript_assembly_servic
     assert asr_cli.main([str(task_work_directory), "--model", "second-asr"]) == 0
 
     transcript = task_work_directory / "transcripts-second-asr" / "transcript.json"
-    assert "".join(span["text"] for span in json.loads(transcript.read_bytes())["text"]) == (
-        "firstsecond"
-    )
+    assert "".join(
+        span["span"]
+        for segment in json.loads(transcript.read_bytes())["segments"].values()
+        for span in segment["spans"]
+    ) == ("firstsecond")
     assert capsys.readouterr() == (
         "recognized_segments=1 total_segments=2\n"
         "recognized_segments=2 total_segments=2\n"
@@ -1054,10 +1100,11 @@ def test_real_asr_workflow(
         exposed_token_records.extend(token_records)
         qwen_result = decode_qwen_response(payload)
         result = RecognitionResult(
+            language=qwen_result.language,
             tokens=tuple(
                 RecognitionToken(token.token_id, token.text, token.log_probability)
                 for token in qwen_result.tokens
-            )
+            ),
         )
         decoded_responses.append(result)
         return result
@@ -1143,13 +1190,14 @@ def test_real_asr_workflow(
     expected_transcript = Transcript()
     for token in decoded_responses[0].tokens:
         expected_transcript.append_token(token.text, token.log_probability)
-    expected_transcript.finish_segment()
+    expected_transcript.finish_segment(
+        segment_id="segment-0000", language=decoded_responses[0].language
+    )
     assert transcript.is_file()
     assert transcript.read_bytes() == expected_transcript.encode()
     assert started_argv[0][0] == str(real_asr_paths.provider)
     assert "terminate" in process_events
     assert "wait=60.0" in process_events
     assert capsys.readouterr().out == (
-        "recognized_segments=1 total_segments=1\n"
-        f"transcript={transcript}\n"
+        f"recognized_segments=1 total_segments=1\ntranscript={transcript}\n"
     )

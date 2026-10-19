@@ -229,9 +229,10 @@ def build_application(
         )
 
     def decode_qwen_recognition_response(payload: bytes) -> RecognitionResult:
-        """Map Qwen's ordered protocol tokens into provider-neutral tokens."""
+        """Map Qwen language and ordered tokens into the provider-neutral result."""
         qwen_result = decode_qwen_response(payload)
         return RecognitionResult(
+            language=qwen_result.language,
             tokens=tuple(
                 RecognitionToken(
                     token_id=token.token_id,
