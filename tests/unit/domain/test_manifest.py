@@ -114,13 +114,13 @@ def test_manifest_rejects_invalid_segment_semantics(segment: ManifestSegment) ->
     "segments",
     [
         (
-            ManifestSegment(0, 0, 500, 500, "segments/segment-0000.wav"),
+            ManifestSegment(0, 450, 500, 50, "segments/segment-0000.wav"),
             ManifestSegment(1, 400, 600, 200, "segments/segment-0001.wav"),
         ),
         (ManifestSegment(0, 0, 1_001, 1_001, "segments/segment-0000.wav"),),
     ],
 )
-def test_manifest_rejects_overlap_and_out_of_bounds(
+def test_manifest_rejects_out_of_order_and_out_of_bounds(
     segments: tuple[ManifestSegment, ...],
 ) -> None:
     with pytest.raises(ValueError):

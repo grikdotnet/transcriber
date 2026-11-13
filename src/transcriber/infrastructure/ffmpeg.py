@@ -10,6 +10,11 @@ from typing import Protocol
 from transcriber.infrastructure.process import CompletedProcessData
 
 
+class FfmpegBoundary(Protocol):
+    def validate(self, source: Path) -> None: ...
+    def extract(self, source: Path, destination: Path) -> None: ...
+
+
 class ProcessExecutor(Protocol):
     """Process dependency accepted by FFmpeg, including controlled test doubles."""
 

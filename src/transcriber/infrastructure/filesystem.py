@@ -9,6 +9,14 @@ from pathlib import Path
 from typing import Protocol
 
 
+class WorkDirectoryBoundary(Protocol):
+    def create(self, path: Path) -> Path: ...
+
+
+class ArtifactPublisherBoundary(Protocol):
+    def write(self, path: Path, content: bytes) -> None: ...
+
+
 class EventLog(Protocol):
     """Optional ordered event sink used by controlled boundary tests."""
 

@@ -25,28 +25,20 @@ def _read_generated_wave(path: Path) -> tuple[WaveMetadata, bytes]:
         return metadata, generated.readframes(generated.getnframes())
 
 
-def test_writer_creates_the_exact_requested_sample_slice(tmp_path: Path) -> None:
+@pytest.mark.parametrize("ranges", [((3, 9),), ((1, 8), (5, 11))])
+def test_writer_creates_the_exact_requested_sample_slice(
+    tmp_path: Path,
+    ranges: tuple[tuple[int, int], ...],
+) -> None:
     source_samples = tuple(range(-6, 6))
     source = make_pcm_wav(tmp_path / "controlled.wav", source_samples)
-    destination = tmp_path / "segment.wav"
-
-    metadata = WaveSegmentWriter(WaveFileReader(source)).write(
-        destination,
-        start_sample=3,
-        end_sample=9,
-    )
-
-    reopened_metadata, pcm = _read_generated_wave(destination)
-    expected_metadata = WaveMetadata(
-        frame_count=6,
-        sample_rate_hz=16_000,
-        channel_count=1,
-        sample_width_bytes=2,
-        compression_type="NONE",
-    )
-    assert metadata == expected_metadata
-    assert reopened_metadata == expected_metadata
-    assert pcm == make_pcm(source_samples[3:9])
+    writer = WaveSegmentWriter(WaveFileReader(source))
+    for index, (start, end) in enumerate(ranges):
+        destination = tmp_path / f"segment-{index}.wav"
+        metadata = writer.write(destination, start_sample=start, end_sample=end)
+        reopened_metadata, pcm = _read_generated_wave(destination)
+        assert metadata == reopened_metadata == WaveMetadata(end - start, 16000, 1, 2, "NONE")
+        assert pcm == make_pcm(source_samples[start:end])
 
 
 def test_offsets_are_frames_and_the_controlled_source_format_is_preserved(
@@ -77,12 +69,16 @@ def test_offsets_are_frames_and_the_controlled_source_format_is_preserved(
         sample_width_bytes=2,
         compression_type="NONE",
     )
-    assert metadata == reopened_metadata == WaveMetadata(
-        frame_count=3,
-        sample_rate_hz=8_000,
-        channel_count=2,
-        sample_width_bytes=2,
-        compression_type="NONE",
+    assert (
+        metadata
+        == reopened_metadata
+        == WaveMetadata(
+            frame_count=3,
+            sample_rate_hz=8_000,
+            channel_count=2,
+            sample_width_bytes=2,
+            compression_type="NONE",
+        )
     )
     assert pcm == make_pcm(interleaved_samples[4:10])
 

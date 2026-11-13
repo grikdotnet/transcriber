@@ -27,7 +27,9 @@ from transcriber.service.diarize_audio import DiarizeAudio
 
 
 def test_full_recording_fusion_shared_audio_cleanup_and_repeat_publication(tmp_path: Path) -> None:
-    manifest = make_diarization_manifest(160000, ((64000, 80000), (144000, 160000)))
+    manifest = make_diarization_manifest(
+        160000, ((64000, 76000), (70000, 80000), (144000, 160000))
+    )
     events = []
     refs = []
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from math import inf, nan
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 import pytest
@@ -12,45 +12,21 @@ from transcriber.protocol.cli import (
     PrepareSuccess,
 )
 
-
-def test_prepare_command_defaults_to_thirty_second_split_target() -> None:
-    command = PrepareCommand(
-        source_media=Path("/media/source.mp4"),
-        task_work_directory=Path("/work/task"),
-    )
-
-    assert command.split_target_seconds == 30.0
-    assert command.split_target_frames == 3_000
+from transcriber.protocol.segmentation import SegmentationSettings
 
 
-def test_prepare_command_floors_split_target_to_complete_ten_ms_frames() -> None:
-    command = PrepareCommand(
-        source_media=Path("/media/source.wav"),
-        task_work_directory=Path("/work/task"),
-        split_target_seconds=30.009,
-    )
-
-    assert command.split_target_frames == 3_000
-
-
-@pytest.mark.parametrize("value", [nan, inf, -inf, 0.009, 0.0, -1.0])
-def test_prepare_command_rejects_invalid_split_targets(value: float) -> None:
-    with pytest.raises(ValueError, match="split target"):
-        PrepareCommand(
-            source_media=Path("/media/source.wav"),
-            task_work_directory=Path("/work/task"),
-            split_target_seconds=value,
-        )
+def test_prepare_command_defaults_to_independent_frozen_settings() -> None:
+    first = PrepareCommand(Path("/media/source.wav"), Path("/work/task"))
+    second = PrepareCommand(Path("/media/source.wav"), Path("/work/task"))
+    assert first.segmentation == SegmentationSettings()
+    assert first.segmentation is not second.segmentation
+    with pytest.raises(FrozenInstanceError):
+        first.segmentation.padding_ms = 100  # type: ignore[misc]
 
 
-def test_prepare_command_accepts_minimum_split_target() -> None:
-    command = PrepareCommand(
-        source_media=Path("/media/source.wav"),
-        task_work_directory=Path("/work/task"),
-        split_target_seconds=0.01,
-    )
-
-    assert command.split_target_frames == 1
+def test_prepare_command_requires_settings_value() -> None:
+    with pytest.raises(TypeError, match="segmentation"):
+        PrepareCommand(Path("/media/source.wav"), Path("/work/task"), segmentation=None)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("field", ["source_media", "task_work_directory"])
@@ -70,6 +46,7 @@ def test_prepare_success_carries_absolute_artifact_paths_and_count() -> None:
         task_work_directory=Path("/work/task"),
         canonical_audio=Path("/work/task/prepared.wav"),
         manifest=Path("/work/task/manifest.json"),
+        detected_speech_intervals=Path("/work/task/detected-speech-intervals.json"),
         segment_count=2,
     )
 
@@ -95,6 +72,7 @@ def test_prepare_success_rejects_relative_paths(
             task_work_directory=task_work_directory,
             canonical_audio=canonical_audio,
             manifest=manifest,
+            detected_speech_intervals=Path("/work/task/detected-speech-intervals.json"),
             segment_count=0,
         )
 
@@ -140,6 +118,7 @@ def test_prepare_success_rejects_invalid_artifact_paths(
             task_work_directory=Path("/work/task"),
             canonical_audio=canonical_audio,
             manifest=manifest,
+            detected_speech_intervals=Path("/work/task/detected-speech-intervals.json"),
             segment_count=0,
         )
 
@@ -151,6 +130,7 @@ def test_prepare_success_rejects_invalid_segment_count(segment_count: object) ->
             task_work_directory=Path("/work/task"),
             canonical_audio=Path("/work/task/prepared.wav"),
             manifest=Path("/work/task/manifest.json"),
+            detected_speech_intervals=Path("/work/task/detected-speech-intervals.json"),
             segment_count=segment_count,  # type: ignore[arg-type]
         )
 
@@ -167,6 +147,8 @@ def test_failure_stage_labels_are_closed_to_the_cli_contract() -> None:
                 "vad-inference",
                 "vad-postprocessing",
                 "interval-validation",
+                "segment-planning",
+                "detected-intervals",
                 "manifest",
                 "segment-files",
             }
@@ -184,3 +166,22 @@ def test_failure_stage_labels_are_closed_to_the_cli_contract() -> None:
 def test_prepare_failure_requires_a_nonempty_message() -> None:
     with pytest.raises(ValueError, match="message"):
         PrepareFailure(stage="source-media", message="   ")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        Path("relative.json"),
+        Path("/other/detected-speech-intervals.json"),
+        Path("/work/task/wrong.json"),
+    ],
+)
+def test_prepare_success_rejects_invalid_interval_artifact_path(path: Path) -> None:
+    with pytest.raises(ValueError):
+        PrepareSuccess(
+            Path("/work/task"),
+            Path("/work/task/prepared.wav"),
+            Path("/work/task/manifest.json"),
+            path,
+            0,
+        )

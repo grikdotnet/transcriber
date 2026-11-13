@@ -5,24 +5,57 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from transcriber.composition.application import build_application
 from transcriber.protocol.cli import PrepareCommand, PrepareFailure, PrepareSuccess
+from transcriber.protocol.segmentation import SegmentationSettings
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="transcriber-prepare")
     parser.add_argument("source_media", metavar="SOURCE_MEDIA")
     parser.add_argument("task_work_directory", metavar="TASK_WORK_DIRECTORY")
+    defaults = SegmentationSettings()
+    for name in (
+        "smoothing_window_frames",
+        "min_speech_ms",
+        "min_silence_ms",
+        "hard_gap_ms",
+        "single_segment_max_span_ms",
+        "single_segment_max_speech_ms",
+        "preferred_segment_ms",
+        "min_segment_ms",
+        "padding_ms",
+    ):
+        parser.add_argument(
+            "--" + name.replace("_", "-"),
+            type=int,
+            default=getattr(defaults, name),
+            help=f"{name.replace('_', ' ')} (default: %(default)s)",
+        )
     parser.add_argument(
-        "--max-segment-duration-seconds",
+        "--speech-threshold",
         type=float,
-        default=30.0,
-        metavar="SECONDS",
-        help="advisory FireRedVAD split target (default: 30.0)",
+        default=defaults.speech_threshold,
+        help="inclusive speech probability threshold (default: %(default)s)",
     )
+    for name in ("shortfall_weight", "excess_weight", "pause_weight"):
+        parser.add_argument(
+            "--" + name.replace("_", "-"),
+            type=_decimal_weight,
+            default=getattr(defaults, name),
+            help=f"{name.replace('_', ' ')} (default: %(default)s)",
+        )
     return parser
+
+
+def _decimal_weight(value: str) -> Decimal:
+    try:
+        return Decimal(value)
+    except InvalidOperation as error:
+        raise argparse.ArgumentTypeError("weight must be a decimal") from error
 
 
 def _parse_command(arguments: Sequence[str] | None) -> tuple[PrepareCommand | None, int]:
@@ -32,7 +65,12 @@ def _parse_command(arguments: Sequence[str] | None) -> tuple[PrepareCommand | No
         command = PrepareCommand(
             source_media=Path(namespace.source_media).resolve(),
             task_work_directory=Path(namespace.task_work_directory).resolve(),
-            split_target_seconds=namespace.max_segment_duration_seconds,
+            segmentation=SegmentationSettings(
+                **{
+                    name: getattr(namespace, name)
+                    for name in SegmentationSettings.__dataclass_fields__
+                }
+            ),
         )
     except SystemExit as error:
         return None, _system_exit_status(error)
@@ -57,6 +95,7 @@ def _render_success(result: PrepareSuccess) -> None:
         f"task_work_directory={result.task_work_directory}\n"
         f"canonical_audio={result.canonical_audio}\n"
         f"manifest={result.manifest}\n"
+        f"detected_speech_intervals={result.detected_speech_intervals}\n"
         f"segment_count={result.segment_count}\n"
     )
 

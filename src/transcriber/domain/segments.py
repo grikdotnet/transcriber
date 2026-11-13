@@ -1,4 +1,4 @@
-"""Pure validation of upstream-returned sample intervals."""
+"""Pure validation of final speech-segment sample ranges."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def convert_sample_intervals(
 ) -> tuple[FinalSpeechSegment, ...]:
     """Validate authoritative ordered sample intervals without clamping."""
     result: list[FinalSpeechSegment] = []
-    previous_end_sample = 0
+    previous_start_sample = 0
     for index, interval in enumerate(intervals):
         if any(
             isinstance(value, bool) or not isinstance(value, int)
@@ -35,8 +35,8 @@ def convert_sample_intervals(
             raise TypeError("sample indexes must be integers")
         if interval.start_sample < 0 or interval.end_sample <= interval.start_sample:
             raise ValueError("sample interval must have positive duration")
-        if index and interval.start_sample < previous_end_sample:
-            raise ValueError("sample intervals must be ordered and non-overlapping")
+        if index and interval.start_sample < previous_start_sample:
+            raise ValueError("sample intervals must be ordered by start sample")
         if interval.end_sample > audio.total_samples:
             raise ValueError("sample interval exceeds canonical audio bounds")
         result.append(
@@ -47,5 +47,5 @@ def convert_sample_intervals(
                 duration_samples=interval.end_sample - interval.start_sample,
             )
         )
-        previous_end_sample = interval.end_sample
+        previous_start_sample = interval.start_sample
     return tuple(result)

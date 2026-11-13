@@ -13,12 +13,14 @@ from tests.support.process import FakeCompletedProcess, FakeProcessRunner
 from transcriber.controller import cli
 from transcriber.domain.audio import CanonicalAudio
 from transcriber.domain.manifest import ManifestSegment, decode_manifest
-from transcriber.domain.segments import SampleInterval, convert_sample_intervals
+from transcriber.domain.segment_planning import plan_speech_segments
+from transcriber.domain.speech_detection import detect_speech_intervals
 from transcriber.infrastructure.firered_ncnn import FireRedNcnnFailure, FireRedNcnnProcess
-from transcriber.infrastructure.firered_postprocessing import FireRedPostprocessor
 from transcriber.infrastructure.process import CompletedProcessData, SubprocessRunner
-from transcriber.infrastructure.wave_files import WaveFileReader
+from transcriber.infrastructure.wave_files import WaveFileReader, WaveMetadata
+from transcriber.protocol.detected_speech_intervals import decode_detected_speech_intervals
 from transcriber.protocol.firered_probabilities import decode_probability_document
+from transcriber.protocol.segmentation import SegmentationSettings
 
 pytestmark = pytest.mark.real_vad
 
@@ -28,9 +30,7 @@ class RecordingProcessRunner:
         self._delegate = SubprocessRunner()
         self.calls: list[tuple[tuple[str, ...], bool]] = []
 
-    def run(
-        self, argv: Sequence[str], *, shell: bool = False
-    ) -> CompletedProcessData:
+    def run(self, argv: Sequence[str], *, shell: bool = False) -> CompletedProcessData:
         command = tuple(argv)
         self.calls.append((command, shell))
         return self._delegate.run(command, shell=shell)
@@ -43,8 +43,7 @@ def _reference_diagnostic(
     paired_boundary_deltas = [
         {
             "index": index,
-            "start_delta_samples": actual_segment.start_sample
-            - reference_segment.start_sample,
+            "start_delta_samples": actual_segment.start_sample - reference_segment.start_sample,
             "end_delta_samples": actual_segment.end_sample - reference_segment.end_sample,
         }
         for index, (actual_segment, reference_segment) in enumerate(
@@ -143,41 +142,31 @@ def test_real_provider_output_maps_to_valid_integer_sample_intervals(
     )
 
     document = process.run(real_vad_paths.sample)
-    upstream_intervals = FireRedPostprocessor().process(
-        document.frames.probabilities,
-        max_speech_frame=3_000,
-        total_samples=document.audio.total_samples,
+    settings = SegmentationSettings()
+    intervals = detect_speech_intervals(
+        document.frames.probabilities, document.audio.total_samples, settings
     )
     canonical_audio = CanonicalAudio(document.audio.total_samples)
-    segments = convert_sample_intervals(
-        tuple(SampleInterval(start, end) for start, end in upstream_intervals),
-        canonical_audio,
-    )
+    segments = plan_speech_segments(intervals, canonical_audio, settings)
 
     assert len(runner.calls) == 1
     argv, shell = runner.calls[0]
     assert argv[argv.index("--audio") + 1] == str(real_vad_paths.sample)
     assert shell is False
     assert document.frames.frame_count == len(document.frames.probabilities)
-    assert all(type(interval) is tuple and len(interval) == 2 for interval in upstream_intervals)
     assert all(
         type(boundary) is int
-        for interval in upstream_intervals
-        for boundary in interval
+        for interval in intervals
+        for boundary in (interval.start_sample, interval.end_sample)
     )
     assert all(
-        0 <= start < end <= canonical_audio.total_samples
-        for start, end in upstream_intervals
+        0 <= item.start_sample < item.end_sample <= canonical_audio.total_samples
+        for item in intervals
     )
     assert all(
-        right_start >= left_end
-        for (_, left_end), (right_start, _) in zip(
-            upstream_intervals, upstream_intervals[1:], strict=False
-        )
+        left.end_sample <= right.start_sample for left, right in zip(intervals, intervals[1:])
     )
-    assert tuple((segment.start_sample, segment.end_sample) for segment in segments) == (
-        upstream_intervals
-    )
+    _assert_interval_relationships(intervals, segments, canonical_audio.total_samples)
 
 
 def test_reference_diagnostic_pairs_same_indexes_through_shorter_list() -> None:
@@ -241,18 +230,25 @@ def test_complete_cli_workflow_publishes_corresponding_artifacts_and_one_diagnos
         f"task_work_directory={task_directory}\n"
         f"canonical_audio={task_directory / 'prepared.wav'}\n"
         f"manifest={task_directory / 'manifest.json'}\n"
+        f"detected_speech_intervals={task_directory / 'detected-speech-intervals.json'}\n"
         f"segment_count={len(manifest.segments)}\n"
     )
 
-    assert all(
-        right.start_sample >= left.end_sample
-        for left, right in zip(manifest.segments, manifest.segments[1:], strict=False)
+    detected = decode_detected_speech_intervals(
+        (task_directory / "detected-speech-intervals.json").read_bytes()
+    )
+    _assert_interval_relationships(
+        detected.intervals, manifest.segments, manifest.audio.total_samples
+    )
+    assert (
+        json.loads((task_directory / "manifest.json").read_bytes())["audio"]
+        == json.loads((task_directory / "detected-speech-intervals.json").read_bytes())["audio"]
     )
     expected_files = {task_directory / segment.path for segment in manifest.segments}
     actual_files = set((task_directory / "segments").glob("segment-*.wav"))
     assert actual_files == expected_files
     assert all(
-        WaveFileReader(path).metadata.frame_count == segment.duration_samples
+        WaveFileReader(path).metadata == WaveMetadata(segment.duration_samples, 16000, 1, 2, "NONE")
         for path, segment in zip(
             (task_directory / item.path for item in manifest.segments),
             manifest.segments,
@@ -291,6 +287,7 @@ def test_non_millisecond_eof_source_completes_cli_workflow(
         f"task_work_directory={task_directory}\n"
         f"canonical_audio={task_directory / 'prepared.wav'}\n"
         f"manifest={task_directory / 'manifest.json'}\n"
+        f"detected_speech_intervals={task_directory / 'detected-speech-intervals.json'}\n"
         f"segment_count={len(manifest.segments)}\n"
     )
     assert manifest.audio.total_samples == 41_871_896
@@ -298,10 +295,22 @@ def test_non_millisecond_eof_source_completes_cli_workflow(
         0 <= segment.start_sample < segment.end_sample <= manifest.audio.total_samples
         for segment in manifest.segments
     )
-    assert manifest.segments[-1].end_sample == 41_871_896
+    detected = decode_detected_speech_intervals(
+        (task_directory / "detected-speech-intervals.json").read_bytes()
+    )
+    _assert_interval_relationships(
+        detected.intervals, manifest.segments, manifest.audio.total_samples
+    )
+    assert detected.audio.total_samples == manifest.audio.total_samples
+    assert set((task_directory / "segments").iterdir()) == {
+        task_directory / item.path for item in manifest.segments
+    }
+    # EOF padding is bounded by the exact sample count, without assuming speech
+    # at the recording edge or a feature-window extension.
+    assert all(item.end_sample <= 41_871_896 for item in detected.intervals)
     assert all(
-        WaveFileReader(task_directory / segment.path).metadata.frame_count
-        == segment.duration_samples
+        WaveFileReader(task_directory / segment.path).metadata
+        == WaveMetadata(segment.duration_samples, 16000, 1, 2, "NONE")
         for segment in manifest.segments
     )
 
@@ -337,3 +346,34 @@ def test_cli_runtime_failures_stop_at_the_correct_stage(
     assert str(relevant_path) in captured.err
     assert captured.err.count("\n") == 1
     assert "Traceback" not in captured.err
+
+
+def _assert_interval_relationships(
+    intervals: Sequence[Any],
+    segments: Sequence[Any],
+    total_samples: int,
+) -> None:
+    assert all(0 <= item.start_sample < item.end_sample <= total_samples for item in intervals)
+    assert all(
+        left.end_sample <= right.start_sample for left, right in zip(intervals, intervals[1:])
+    )
+    assert all(0 <= item.start_sample < item.end_sample <= total_samples for item in segments)
+    assert all(
+        left.start_sample <= right.start_sample for left, right in zip(segments, segments[1:])
+    )
+    for interval in intervals:
+        assert (
+            sum(
+                segment.start_sample <= interval.start_sample
+                and segment.end_sample >= interval.end_sample
+                for segment in segments
+            )
+            == 1
+        )
+    for left, right in zip(segments, segments[1:]):
+        if right.start_sample < left.end_sample:
+            assert all(
+                interval.end_sample <= right.start_sample
+                or interval.start_sample >= left.end_sample
+                for interval in intervals
+            )

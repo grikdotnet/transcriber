@@ -104,3 +104,12 @@ def test_all_configured_paths_must_be_absolute() -> None:
         FireRedNcnnProcess(
             EXECUTABLE, Path("models"), FakeProcessRunner(), decode_probability_document
         )
+
+
+def test_pinned_upstream_vad_source_is_unchanged() -> None:
+    import hashlib
+
+    source = Path(__file__).resolve().parents[3] / "third_party/firered-vad/fireredvad/vad.py"
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == (
+        "6cd38de7b9877839480c0bb7bbc3e5e59253d32769b4cbaef7d2e69b899ba232"
+    )

@@ -23,7 +23,12 @@ from tests.support.call_log import CallLog
 from tests.support.managed_process import ManagedProcessDouble, ManagedProcessStarterDouble
 from transcriber.composition import application
 from transcriber.controller import asr_cli
-from transcriber.domain.manifest import encode_manifest
+from transcriber.domain.manifest import (
+    ManifestAudio,
+    ManifestSegment,
+    SegmentManifest,
+    encode_manifest,
+)
 from transcriber.domain.transcript import Transcript
 from transcriber.infrastructure import filesystem
 from transcriber.infrastructure.asr_files import (
@@ -157,14 +162,44 @@ def _application_for_qwen_response(response: bytes | tuple[bytes, ...]) -> appli
     return _controlled_application((), CallLog(), provider=provider)
 
 
-@pytest.mark.parametrize("segment_count", [1, 100])
+@pytest.mark.parametrize(
+    ("segment_count", "shared_padding"),
+    [(1, False), (100, False), (2, True)],
+    ids=["legacy-one", "legacy-many", "shared-padding"],
+)
 def test_asr_command_recognizes_each_speech_segment_once_in_manifest_order(
     segment_count: int,
+    shared_padding: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    task_work_directory = _write_controlled_task(tmp_path, segment_count)
+    if shared_padding:
+        # Two 25,600-sample speech regions, separated by 3,840 samples,
+        # each receive 3,200 samples of padding and share 2,560 samples.
+        manifest = SegmentManifest(
+            schema_version=1,
+            audio=ManifestAudio(total_samples=61_440),
+            segments=tuple(
+                ManifestSegment(
+                    index=index,
+                    start_sample=start,
+                    end_sample=end,
+                    duration_samples=end - start,
+                    path=f"segments/segment-{index:04d}.wav",
+                )
+                for index, (start, end) in enumerate(((0, 32_000), (29_440, 61_440)))
+            ),
+        )
+        task_work_directory = make_asr_task_directory(tmp_path, encode_manifest(manifest))
+        for segment in manifest.segments:
+            write_speech_segment(task_work_directory, segment.index, segment.duration_samples)
+        expected_durations = (32_000, 32_000)
+    else:
+        task_work_directory = _write_controlled_task(tmp_path, segment_count)
+        expected_durations = tuple(range(1, segment_count + 1))
+    # Historical tasks have no detected-interval artifact; consumers use the manifest.
+    assert not (task_work_directory / "detected-speech-intervals.json").exists()
     log = CallLog()
     responses = tuple(
         (
@@ -173,10 +208,23 @@ def test_asr_command_recognizes_each_speech_segment_once_in_manifest_order(
         )
         for index in range(segment_count)
     )
-    built = _controlled_application(responses, log)
+    provider = _controlled_provider(responses, log)
+    built = _controlled_application((), log, provider=provider)
     monkeypatch.setattr(asr_cli, "build_application", lambda **_: built)
 
     assert asr_cli.main([str(task_work_directory), "--model", "qwen3-asr-1.7b"]) == 0
+
+    assert [request.segment_index for request in provider.session.requests] == list(
+        range(segment_count)
+    )
+    assert [request.audio_path for request in provider.session.requests] == [
+        task_work_directory / "segments" / f"segment-{index:04d}.wav"
+        for index in range(segment_count)
+    ]
+    assert tuple(
+        WaveFileReader(request.audio_path).metadata.frame_count
+        for request in provider.session.requests
+    ) == expected_durations
 
     transcript = task_work_directory / "transcripts-qwen3-asr-1.7b" / "transcript.json"
     expected_document = {

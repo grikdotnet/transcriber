@@ -1,19 +1,28 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 from tests.support.call_log import CallLog
+from transcriber.domain.audio import CanonicalAudio
 from transcriber.domain.manifest import SegmentManifest, encode_manifest
+from transcriber.domain.segment_planning import plan_speech_segments
+from transcriber.domain.segments import FinalSpeechSegment, SampleInterval
 from transcriber.infrastructure.wave_files import WaveMetadata
 from transcriber.protocol.cli import PrepareCommand, PrepareFailure, PrepareSuccess
+from transcriber.protocol.detected_speech_intervals import (
+    DetectedSpeechIntervalsDocument,
+    encode_detected_speech_intervals,
+)
 from transcriber.protocol.firered_probabilities import (
     FireRedProbabilityDocument,
     ProbabilityAudio,
     ProbabilityFrames,
 )
+from transcriber.protocol.segmentation import SegmentationSettings
 from transcriber.service.prepare_media import PreparationStage, PrepareMedia
 
 
@@ -69,21 +78,18 @@ class _Vad:
         return self._rig.probability_document
 
 
-class _Postprocessor:
+class _Detector:
     def __init__(self, rig: _Rig) -> None:
         self._rig = rig
 
-    def process(
-        self,
-        probabilities: tuple[float, ...],
-        max_speech_frame: int,
-        total_samples: int,
-    ) -> tuple[tuple[int, int], ...]:
+    def __call__(
+        self, probabilities: Sequence[float], total_samples: int, settings: SegmentationSettings
+    ) -> tuple[SampleInterval, ...]:
         assert probabilities == self._rig.probability_document.frames.probabilities
-        assert max_speech_frame == self._rig.command.split_target_frames
         assert total_samples == self._rig.probability_document.audio.total_samples
+        assert settings == self._rig.command.segmentation
         self._rig.step("vad.postprocess")
-        return self._rig.intervals
+        return tuple(SampleInterval(*interval) for interval in self._rig.intervals)
 
 
 class _SegmentWriter:
@@ -122,9 +128,13 @@ class _Publisher:
         self._rig = rig
 
     def write(self, path: Path, content: bytes) -> None:
-        assert path == self._rig.manifest_path
-        assert content == self._rig.encoded_manifest
-        self._rig.step("manifest.publish")
+        if path == self._rig.task / "detected-speech-intervals.json":
+            assert content == self._rig.encoded_intervals
+            self._rig.step("intervals.publish")
+        else:
+            assert path == self._rig.manifest_path
+            assert content == self._rig.encoded_manifest
+            self._rig.step("manifest.publish")
 
 
 class _Rig:
@@ -132,7 +142,7 @@ class _Rig:
         self,
         root: Path,
         *,
-        intervals: tuple[tuple[int, int], ...] = ((100, 600), (900, 1_025)),
+        intervals: tuple[tuple[int, int], ...] = ((100, 300), (350, 600), (900, 1_025)),
         failure: _FailureCase | None = None,
         invalid_intervals: bool = False,
         invalid_metadata_index: int | None = None,
@@ -145,7 +155,7 @@ class _Rig:
         self.command = PrepareCommand(
             source_media=self.source,
             task_work_directory=self.task,
-            split_target_seconds=30.009,
+            segmentation=SegmentationSettings(hard_gap_ms=10, min_segment_ms=1, padding_ms=1),
         )
         self.probability_document = FireRedProbabilityDocument(
             schema_version=1,
@@ -171,7 +181,8 @@ class _Rig:
         self.ffmpeg = _Ffmpeg(self)
         self.work_directory = _WorkDirectory(self)
         self.vad = _Vad(self)
-        self.postprocessor = _Postprocessor(self)
+        self.detector = _Detector(self)
+        self.encoded_intervals = b""
         self.segment_writer = _SegmentWriter(self)
         self.publisher = _Publisher(self)
 
@@ -190,6 +201,22 @@ class _Rig:
         self.encoded_manifest = encode_manifest(manifest)
         return self.encoded_manifest
 
+    def encode_intervals(self, document: DetectedSpeechIntervalsDocument) -> bytes:
+        self.step("intervals.encode")
+        self.interval_document = document
+        self.encoded_intervals = encode_detected_speech_intervals(document)
+        return self.encoded_intervals
+
+    def plan(
+        self,
+        intervals: tuple[SampleInterval, ...],
+        audio: CanonicalAudio,
+        settings: SegmentationSettings,
+    ) -> tuple[FinalSpeechSegment, ...]:
+        assert audio == CanonicalAudio(1600)
+        self.step("segments.plan")
+        return plan_speech_segments(intervals, audio, settings)
+
     def make_writer(self, source: Path) -> _SegmentWriter:
         assert source == self.prepared
         self.step("segments.open-source")
@@ -200,10 +227,12 @@ class _Rig:
             ffmpeg=self.ffmpeg,
             work_directory=self.work_directory,
             vad=self.vad,
-            postprocessor=self.postprocessor,
+            detector=self.detector,
+            planner=self.plan,
+            interval_encoder=self.encode_intervals,
             manifest_encoder=self.encode,
             segment_writer_factory=self.make_writer,
-            manifest_publisher=self.publisher,
+            artifact_publisher=self.publisher,
         )
 
 
@@ -213,7 +242,10 @@ _SUCCESS_EVENTS = (
     "audio.extract",
     "vad.run",
     "vad.postprocess",
+    "segments.plan",
     "manifest.encode",
+    "intervals.encode",
+    "intervals.publish",
     "segments.open-source",
     "segment.write.0",
     "segment.write.1",
@@ -233,6 +265,7 @@ def test_complete_service_order_maps_protocol_primitives_to_domain_and_artifacts
         task_work_directory=rig.task,
         canonical_audio=rig.prepared,
         manifest=rig.manifest_path,
+        detected_speech_intervals=rig.task / "detected-speech-intervals.json",
         segment_count=2,
     )
     assert service.stage is PreparationStage.SUCCEEDED
@@ -243,16 +276,21 @@ def test_complete_service_order_maps_protocol_primitives_to_domain_and_artifacts
         segments=rig.manifest.segments,
     )
     assert rig.manifest.audio.total_samples == 1_600
+    assert (
+        tuple((item.start_sample, item.end_sample) for item in rig.interval_document.intervals)
+        == rig.intervals
+    )
+    assert rig.interval_document.audio.total_samples == rig.manifest.audio.total_samples
     assert tuple(
         (item.index, item.start_sample, item.end_sample, item.duration_samples, item.path)
         for item in rig.manifest.segments
     ) == (
-        (0, 100, 600, 500, "segments/segment-0000.wav"),
-        (1, 900, 1_025, 125, "segments/segment-0001.wav"),
+        (0, 84, 616, 532, "segments/segment-0000.wav"),
+        (1, 884, 1_041, 157, "segments/segment-0001.wav"),
     )
     assert rig.writes == [
-        (rig.task / "segments/segment-0000.wav", 100, 600),
-        (rig.task / "segments/segment-0001.wav", 900, 1_025),
+        (rig.task / "segments/segment-0000.wav", 84, 616),
+        (rig.task / "segments/segment-0001.wav", 884, 1_041),
     ]
 
 
@@ -268,6 +306,7 @@ def test_no_speech_publishes_an_empty_manifest_without_opening_or_writing_slices
         task_work_directory=rig.task,
         canonical_audio=rig.prepared,
         manifest=rig.manifest_path,
+        detected_speech_intervals=rig.task / "detected-speech-intervals.json",
         segment_count=0,
     )
     assert rig.log.events == (
@@ -276,7 +315,10 @@ def test_no_speech_publishes_an_empty_manifest_without_opening_or_writing_slices
         "audio.extract",
         "vad.run",
         "vad.postprocess",
+        "segments.plan",
         "manifest.encode",
+        "intervals.encode",
+        "intervals.publish",
         "manifest.publish",
     )
     assert rig.manifest is not None
@@ -292,6 +334,17 @@ _BOUNDARY_FAILURES = (
     _FailureCase("vad.run", "ncnn-runtime", "/vendor/firered-vad-ncnn", "load-runtime"),
     _FailureCase("vad.run", "vad-inference", "/output/prepared.wav", "native-provider"),
     _FailureCase("vad.postprocess", "vad-postprocessing", "/output/prepared.wav", "postprocess"),
+    _FailureCase("segments.plan", "segment-planning", "/output/prepared.wav", "plan"),
+    _FailureCase(
+        "intervals.encode", "detected-intervals", "/output/detected-speech-intervals.json", "encode"
+    ),
+    _FailureCase(
+        "intervals.publish",
+        "detected-intervals",
+        "/output/detected-speech-intervals.json",
+        "atomic-publish",
+    ),
+    _FailureCase("segment.write.1", "segment-files", "/output/segment-0001.wav", "write"),
     _FailureCase("manifest.encode", "manifest", "/output/manifest.json", "encode-manifest"),
     _FailureCase("segments.open-source", "segment-files", "/output/prepared.wav", "open-source"),
     _FailureCase("segment.write.0", "segment-files", "/output/segment-0000.wav", "write"),
@@ -311,7 +364,16 @@ def test_each_boundary_failure_is_terminal_and_keeps_resource_and_operation_deta
 
     assert isinstance(result, PrepareFailure)
     assert result.stage == failure.stage
-    assert failure.resource in result.message
+    actual_resource = failure.resource
+    if failure.event in {"intervals.encode", "intervals.publish"}:
+        actual_resource = str(rig.task / "detected-speech-intervals.json")
+    elif failure.event in {"manifest.encode", "manifest.publish"}:
+        actual_resource = str(rig.manifest_path)
+    elif failure.event.startswith("segment.write."):
+        actual_resource = str(
+            rig.task / f"segments/segment-{int(failure.event.rsplit('.', 1)[1]):04d}.wav"
+        )
+    assert actual_resource in result.message
     assert failure.operation in result.message
     assert service.stage is PreparationStage.FAILED
     terminal_index = _SUCCESS_EVENTS.index(failure.event)
@@ -356,11 +418,96 @@ def test_preparation_stage_is_a_closed_ordered_lifecycle() -> None:
         "WORK_DIRECTORY_CREATED",
         "AUDIO_EXTRACTED",
         "VAD_INFERRED",
-        "VAD_POSTPROCESSED",
+        "SPEECH_DETECTED",
         "INTERVALS_VALIDATED",
-        "MANIFEST_CREATED",
+        "SPEECH_SEGMENTS_PLANNED",
+        "ARTIFACTS_ENCODED",
+        "INTERVALS_PUBLISHED",
         "SEGMENTS_CREATED",
         "MANIFEST_PUBLISHED",
         "SUCCEEDED",
         "FAILED",
     )
+
+
+@pytest.mark.parametrize(
+    "event,stage,filename",
+    [
+        ("intervals.publish", "detected-intervals", "detected-speech-intervals.json"),
+        ("manifest.publish", "manifest", "manifest.json"),
+    ],
+)
+def test_shared_writer_historical_failure_uses_actual_destination(
+    tmp_path: Path,
+    event: str,
+    stage: str,
+    filename: str,
+) -> None:
+    rig = _Rig(
+        tmp_path,
+        failure=_FailureCase(event, "manifest-creation", "/wrong/manifest.json", "atomic-publish"),
+    )
+    result = rig.service().prepare(rig.command)
+    assert isinstance(result, PrepareFailure)
+    assert result.stage == stage
+    assert result.message == f"atomic-publish: {rig.task / filename}"
+
+
+@pytest.mark.parametrize(
+    "event,expected_stage",
+    [
+        ("vad.postprocess", "vad-postprocessing"),
+        ("segments.plan", "segment-planning"),
+        ("manifest.encode", "manifest"),
+        ("intervals.encode", "detected-intervals"),
+        ("intervals.publish", "detected-intervals"),
+        ("segment.write.1", "segment-files"),
+        ("manifest.publish", "manifest"),
+    ],
+)
+def test_unlabelled_collaborator_errors_use_active_operation_destination(
+    tmp_path: Path,
+    event: str,
+    expected_stage: str,
+) -> None:
+    rig = _Rig(tmp_path)
+    original_step = rig.step
+
+    def fail_step(current: str) -> None:
+        original_step(current)
+        if current == event:
+            raise ValueError("controlled failure")
+
+    rig.step = fail_step
+    result = rig.service().prepare(rig.command)
+    assert isinstance(result, PrepareFailure)
+    assert result.stage == expected_stage
+    if event.startswith("intervals."):
+        expected_path = rig.task / "detected-speech-intervals.json"
+    elif event.startswith("manifest."):
+        expected_path = rig.manifest_path
+    elif event == "segment.write.1":
+        expected_path = rig.task / "segments/segment-0001.wav"
+    else:
+        expected_path = rig.prepared
+    assert str(expected_path) in result.message
+    assert rig.log.events[-1] == event
+
+
+def test_interval_document_construction_failure_names_interval_artifact(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from transcriber.service import prepare_media
+
+    rig = _Rig(tmp_path)
+
+    def reject_document(*args: object, **kwargs: object) -> None:
+        raise ValueError("controlled construction failure")
+
+    monkeypatch.setattr(prepare_media, "DetectedSpeechIntervalsDocument", reject_document)
+    result = rig.service().prepare(rig.command)
+    assert isinstance(result, PrepareFailure)
+    assert result.stage == "detected-intervals"
+    assert result.message == f"encode-intervals: {rig.task / 'detected-speech-intervals.json'}"
+    assert rig.log.events[-1] == "manifest.encode"

@@ -54,3 +54,14 @@ def test_current_asr_documents_describe_segment_transcripts(relative_path: str) 
     assert "exact provider label" in text
     assert "replaces" in text
     assert "005-asr-segment-json/contracts/transcript-json.md" in text
+
+
+@pytest.mark.parametrize("relative_path", ("README.md", "docs/cli.md"))
+def test_current_preparation_documents_describe_two_phase_artifacts(relative_path: str) -> None:
+    text = (REPOSITORY_ROOT / relative_path).read_text(encoding="utf-8")
+    assert "exactly five lines" in text
+    assert "detected_speech_intervals=/absolute/task/detected-speech-intervals.json" in text
+    assert "--preferred-segment-ms 12000" in text
+    assert "--padding-ms 80" in text
+    assert "empty `segments/` directory" in text
+    assert "--max-segment-duration-seconds 30" not in text

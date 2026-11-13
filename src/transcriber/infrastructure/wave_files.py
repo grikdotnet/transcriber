@@ -5,6 +5,7 @@ from __future__ import annotations
 import wave
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,6 +17,10 @@ class WaveMetadata:
     channel_count: int
     sample_width_bytes: int
     compression_type: str
+
+
+class SegmentWriterBoundary(Protocol):
+    def write(self, path: Path, *, start_sample: int, end_sample: int) -> WaveMetadata: ...
 
 
 class WaveFileReader:

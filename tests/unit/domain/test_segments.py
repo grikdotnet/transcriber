@@ -20,13 +20,11 @@ def test_converts_ordered_sample_intervals_to_segments() -> None:
     ]
 
 
-def test_preserves_short_positive_remainder_and_over_target_duration() -> None:
-    segments = convert_sample_intervals(
-        (SampleInterval(0, 496_000), SampleInterval(496_000, 496_160)),
-        CanonicalAudio(total_samples=496_160),
+def test_accepts_ordered_overlapping_final_ranges() -> None:
+    result = convert_sample_intervals(
+        (SampleInterval(100, 500), SampleInterval(400, 700)), CanonicalAudio(800)
     )
-
-    assert [segment.duration_samples for segment in segments] == [496_000, 160]
+    assert [(s.start_sample, s.end_sample) for s in result] == [(100, 500), (400, 700)]
 
 
 def test_accepts_empty_intervals() -> None:
@@ -40,7 +38,6 @@ def test_accepts_empty_intervals() -> None:
         (SampleInterval(-1, 1),),
         (SampleInterval(0, 1_601),),
         (SampleInterval(320, 640), SampleInterval(160, 320)),
-        (SampleInterval(0, 480), SampleInterval(320, 640)),
     ],
 )
 def test_rejects_invalid_intervals_without_clamping(

@@ -4,50 +4,73 @@ Run commands from the repository root. Use `uv run` to select the project enviro
 
 ## `transcriber-prepare`
 
-Validates a local audio or video file, extracts its audio, detects speech segments, and writes the prepared audio and segment files to a new work directory.
-
-### Command
+Validates Source Media, extracts complete mono 16 kHz PCM16 Canonical Audio, detects speech,
+and creates padded Speech Segments in a new exclusive task directory. Relative paths resolve
+from the caller's current directory. The parent directory must exist and the task directory must
+not already exist.
 
 ```text
-uv run transcriber-prepare SOURCE_MEDIA TASK_WORK_DIRECTORY
-  [--max-segment-duration-seconds SECONDS]
+uv run transcriber-prepare SOURCE_MEDIA TASK_WORK_DIRECTORY [SEGMENTATION_OPTIONS]
 ```
 
-### Parameters
+All settings are optional; omitted settings use these defaults:
 
-| Parameter | Required | Default | Description |
-|---|---:|---:|---|
-| `SOURCE_MEDIA` | Yes | — | Path to a readable local audio or video file with a decodable audio stream. |
-| `TASK_WORK_DIRECTORY` | Yes | — | New directory where the command writes its results. The parent directory must exist and the specified directory must not already exist. |
-| `--max-segment-duration-seconds SECONDS` | No | `30.0` | Preferred segment duration in seconds. The value must be finite and at least `0.01`. The command rounds the value down to 10 ms frames, and detected segments can exceed the preferred duration. |
-| `-h`, `--help` | No | — | Displays command help. |
+| Option | Settings field | Default | Unit |
+| --- | --- | --- | --- |
+| `--smoothing-window-frames` | `smoothing_window_frames` | 5 | frames, positive and odd |
+| `--speech-threshold` | `speech_threshold` | 0.3 | probability, inclusive threshold |
+| `--min-speech-ms` | `min_speech_ms` | 100 | ms |
+| `--min-silence-ms` | `min_silence_ms` | 240 | ms |
+| `--hard-gap-ms` | `hard_gap_ms` | 4000 | ms |
+| `--single-segment-max-span-ms` | `single_segment_max_span_ms` | 5000 | ms |
+| `--single-segment-max-speech-ms` | `single_segment_max_speech_ms` | 2000 | ms |
+| `--preferred-segment-ms` | `preferred_segment_ms` | 10000 | ms |
+| `--min-segment-ms` | `min_segment_ms` | 2000 | ms |
+| `--shortfall-weight` | `shortfall_weight` | 10 | decimal multiplier |
+| `--excess-weight` | `excess_weight` | 1 | decimal multiplier |
+| `--pause-weight` | `pause_weight` | 1 | decimal multiplier |
+| `--padding-ms` | `padding_ms` | 50 | ms per side |
 
-### Examples
 
-Prepare a media file:
+Durations are whole milliseconds. Smoothing width is positive and odd; threshold is finite in
+[0, 1]; weights are exact finite nonnegative decimals, including exponent notation and zero.
+Minimum speech, closing silence, shortcut thresholds, preferred duration and minimum segment
+duration are positive. Hard-gap and padding durations may be zero. Settings vary independently.
+The former `--max-segment-duration-seconds` option is rejected. `--help` lists options and defaults.
+Invalid settings return status 2 before creating artifacts.
 
 ```bash
-mkdir -p /tmp/transcriber-jobs
-uv run transcriber-prepare \
-  fixtures/sample/prepared.wav \
-  /tmp/transcriber-jobs/sample-task
+uv run transcriber-prepare fixtures/sample/prepared.wav /tmp/sample-task \
+  --smoothing-window-frames 7 --speech-threshold 0.35 \
+  --preferred-segment-ms 12000 --padding-ms 80
 ```
 
-Set a 20-second preferred segment duration:
+Success returns status 0 with exactly five lines:
 
-```bash
-mkdir -p /tmp/transcriber-jobs
-uv run transcriber-prepare \
-  fixtures/sample/prepared.wav \
-  /tmp/transcriber-jobs/sample-task-20s \
-  --max-segment-duration-seconds 20
+```text
+task_work_directory=/absolute/task
+canonical_audio=/absolute/task/prepared.wav
+manifest=/absolute/task/manifest.json
+detected_speech_intervals=/absolute/task/detected-speech-intervals.json
+segment_count=N
 ```
 
-Display help:
+The version-1 interval document preserves original unpadded Detected Speech Intervals with audio
+metadata matching the Segment Manifest. Every interval belongs to exactly one Speech Segment.
+Manifest ranges may overlap only in detected silence; both WAVs contain the reused samples.
+Every `segments/segment-NNNN.wav` contains exactly the manifest's half-open Canonical Audio range.
+Silence still creates both JSON documents with empty arrays and an empty `segments/` directory.
 
-```bash
-uv run transcriber-prepare --help
-```
+Both documents encode before publication. Intervals publish first, then all segment WAVs are
+written and their reopened metadata verified; the manifest publishes last. Runtime failures return
+status 1 with one stderr line `ERROR [stage]: operation and relevant resource` and no success output.
+Failures may leave partial artifacts for diagnosis. Public stages are `source-media`,
+`task-directory`, `audio-extraction`, `firered-model`, `ncnn-runtime`, `vad-inference`,
+`vad-postprocessing`, `interval-validation`, `segment-planning`, `detected-intervals`,
+`segment-files` and `manifest`. Interval encoding/publication errors identify the interval path;
+segment-file errors identify the exact WAV. See the
+[configuration contract](../specs/006-speech-segmentation/contracts/cli.md) and
+[artifact contract](../specs/006-speech-segmentation/contracts/artifacts.md).
 
 ## `transcriber-asr`
 

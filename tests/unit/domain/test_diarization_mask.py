@@ -18,7 +18,11 @@ def test_ties_even_clamping_and_collapsed_intervals() -> None:
 
 
 def test_exact_mask_splits_merges_touching_regions_preserves_overlap_and_sorts() -> None:
-    manifest = make_diarization_manifest(30, ((2, 8), (8, 12), (20, 25)))
+    # Overlapping, nested and touching padded ranges form one union per region.
+    # The shared samples must appear only once per speaker in the result.
+    manifest = make_diarization_manifest(
+        30, ((2, 8), (5, 10), (6, 7), (10, 12), (20, 25), (22, 24))
+    )
     rows = (
         SpeakerActivity(0, 1, 2),
         SpeakerActivity(5 / 16000, 10 / 16000, 1),

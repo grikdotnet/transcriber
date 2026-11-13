@@ -19,6 +19,8 @@ from transcriber.domain.diarization import (
     SpeakerActivity,
 )
 from transcriber.domain.manifest import decode_manifest, encode_manifest
+from transcriber.domain.segment_planning import plan_speech_segments
+from transcriber.domain.speech_detection import detect_speech_intervals
 from transcriber.infrastructure.asr_files import (
     check_segment_files,
     publish_transcript,
@@ -33,7 +35,6 @@ from transcriber.infrastructure.execution_provider import (
 from transcriber.infrastructure.ffmpeg import FfmpegProcess
 from transcriber.infrastructure.filesystem import AtomicFileWriter, WorkDirectory
 from transcriber.infrastructure.firered_ncnn import FireRedNcnnProcess
-from transcriber.infrastructure.firered_postprocessing import FireRedPostprocessor
 from transcriber.infrastructure.llama_cpp import HttpLoopbackTransport, LlamaCppExecutionProvider
 from transcriber.infrastructure.nemo_speech import NemoSpeechAdapter
 from transcriber.infrastructure.process import SubprocessManagedProcessStarter, SubprocessRunner
@@ -42,6 +43,7 @@ from transcriber.infrastructure.wave_files import WaveFileReader, WaveSegmentWri
 from transcriber.protocol.asr_cli import AsrCommand, AsrFailure, AsrProgress, AsrSuccess
 from transcriber.protocol.asr_model_manifest import AsrModelCapabilities, decode_asr_model_manifest
 from transcriber.protocol.cli import PrepareCommand, PrepareFailure, PrepareSuccess
+from transcriber.protocol.detected_speech_intervals import encode_detected_speech_intervals
 from transcriber.protocol.diarization_cli import (
     DiarizationCommand,
     DiarizationFailure,
@@ -261,10 +263,12 @@ def build_application(
             ffmpeg=dependencies.ffmpeg,
             work_directory=dependencies.work_directory,
             vad=vad,
-            postprocessor=FireRedPostprocessor(),
+            detector=detect_speech_intervals,
+            planner=plan_speech_segments,
+            interval_encoder=encode_detected_speech_intervals,
             manifest_encoder=encode_manifest,
             segment_writer_factory=segment_writer,
-            manifest_publisher=dependencies.atomic_file_writer,
+            artifact_publisher=dependencies.atomic_file_writer,
         ),
         asr_service=RecognizeSegments(
             read_manifest_file=read_manifest_file,

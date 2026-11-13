@@ -11,7 +11,7 @@ This delivery supports separate CLI commands for Media Preparation, segment spee
 - a host-built `vendor/firered-vad-ncnn`
 - FireRedVAD model and CMVN assets in `models/firered-vad.ncnn/`
 
-The native provider build is only for Media Preparation and requires a local static NCNN `20260113` installation. It is not an ASR Execution Provider build. See the [quickstart](specs/001-audio-segmentation-middleware/quickstart.md) for the offline Media Preparation build and validation commands.
+The native provider build is only for Media Preparation and requires a local static NCNN `20260113` installation. It is not an ASR Execution Provider build. See the [quickstart](specs/006-speech-segmentation/quickstart.md) for the offline Media Preparation build and validation commands.
 
 ## Run the CLI
 
@@ -26,25 +26,37 @@ uv run transcriber-prepare \
   "$TASK_PARENT/sample-task"
 ```
 
-The optional split target is expressed in seconds:
+The segmentation settings control speech detection, grouping, cost and silence padding independently:
 
 ```bash
-uv run transcriber-prepare \
-  SOURCE_MEDIA \
-  TASK_WORK_DIRECTORY \
-  --max-segment-duration-seconds 30.0
+uv run transcriber-prepare SOURCE_MEDIA TASK_WORK_DIRECTORY \
+  --speech-threshold 0.35 --preferred-segment-ms 12000 --padding-ms 80
 ```
 
-The default `30.0` value is an advisory FireRedVAD split target, not a strict segment-duration cap. Valid, ordered intervals returned by FireRedVAD are preserved, including intervals longer than the target.
+The preferred duration is a soft cost threshold. Each Speech Segment contains consecutive
+Detected Speech Intervals and may reuse silence shared with its neighbors. The separate
+`detected-speech-intervals.json` preserves exact unpadded speech boundaries for later alignment.
 
-On success, the command prints exactly four lines identifying the task directory, `prepared.wav`, `manifest.json`, and the non-negative segment count. Generated segment files are stored under `segments/`.
+On success, the command prints exactly five lines, in order:
+
+```text
+task_work_directory=/absolute/task
+canonical_audio=/absolute/task/prepared.wav
+manifest=/absolute/task/manifest.json
+detected_speech_intervals=/absolute/task/detected-speech-intervals.json
+segment_count=N
+```
+
+The task contains exactly the declared `segments/segment-NNNN.wav` files. Each WAV contains
+the exact half-open Canonical Audio range in the manifest. Silence produces both JSON artifacts
+with empty arrays and an empty `segments/` directory. The manifest publishes after all WAV checks.
 
 ## Sample fixture
 
 `fixtures/sample/prepared.wav` is the supplied integration sample. Its accompanying `fixtures/sample/manifest.json` and historical segment WAVs are diagnostic references only: their segment count and boundaries are not an acceptance oracle for FireRedVAD output. See the [fixture notes](fixtures/sample/README.md) for provenance and reference-data details.
 
 For all arguments, flags, exit statuses, and execution examples, see the [CLI reference](docs/cli.md).
-For complete setup, acceptance, failure-path, and artifact-inspection commands, follow the [quickstart and validation guide](specs/001-audio-segmentation-middleware/quickstart.md).
+For complete setup, acceptance, failure-path, and artifact-inspection commands, follow the [quickstart and validation guide](specs/006-speech-segmentation/quickstart.md).
 
 ## Segment speech recognition
 

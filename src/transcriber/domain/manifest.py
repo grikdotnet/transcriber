@@ -71,7 +71,7 @@ def _validate_manifest(manifest: SegmentManifest) -> None:
     if not isinstance(manifest.segments, tuple):
         raise ValueError("segments must be a tuple")
 
-    previous_end = 0
+    previous_start = 0
     for expected_index, segment in enumerate(manifest.segments):
         if not isinstance(segment, ManifestSegment):
             raise ValueError("segments must contain ManifestSegment values")
@@ -91,9 +91,9 @@ def _validate_manifest(manifest: SegmentManifest) -> None:
             raise ValueError("segment interval must be positive and within audio bounds")
         if segment.duration_samples != segment.end_sample - segment.start_sample:
             raise ValueError("segment duration must equal end_sample - start_sample")
-        if expected_index and segment.start_sample < previous_end:
-            raise ValueError("segments must be ordered and non-overlapping")
-        previous_end = segment.end_sample
+        if expected_index and segment.start_sample < previous_start:
+            raise ValueError("segments must be ordered by start sample")
+        previous_start = segment.start_sample
 
 
 def _escapes_directory(path: str) -> bool:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from decimal import Decimal
 
 import pytest
 
@@ -12,6 +13,8 @@ from transcriber.protocol.cli import (
     PrepareFailure,
     PrepareSuccess,
 )
+
+from transcriber.protocol.segmentation import SegmentationSettings
 
 
 class StubApplication:
@@ -29,6 +32,7 @@ def _success(task_directory: Path) -> PrepareSuccess:
         task_work_directory=task_directory,
         canonical_audio=task_directory / "prepared.wav",
         manifest=task_directory / "manifest.json",
+        detected_speech_intervals=task_directory / "detected-speech-intervals.json",
         segment_count=2,
     )
 
@@ -40,7 +44,7 @@ def _install_application(
     monkeypatch.setattr(cli, "build_application", lambda: application, raising=False)
 
 
-def test_main_resolves_paths_from_non_repository_cwd_and_uses_default_target(
+def test_main_resolves_paths_from_non_repository_cwd_and_uses_default_settings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -57,7 +61,6 @@ def test_main_resolves_paths_from_non_repository_cwd_and_uses_default_target(
         PrepareCommand(
             source_media=tmp_path / "relative-source.wav",
             task_work_directory=task_directory,
-            split_target_seconds=30.0,
         )
     ]
     captured = capsys.readouterr()
@@ -65,69 +68,94 @@ def test_main_resolves_paths_from_non_repository_cwd_and_uses_default_target(
         f"task_work_directory={task_directory}\n"
         f"canonical_audio={task_directory / 'prepared.wav'}\n"
         f"manifest={task_directory / 'manifest.json'}\n"
+        f"detected_speech_intervals={task_directory / 'detected-speech-intervals.json'}\n"
         "segment_count=2\n"
     )
     assert captured.err == ""
 
 
-def test_main_passes_the_custom_split_target_through_protocol_validation(
+CUSTOM_SETTINGS = SegmentationSettings(
+    smoothing_window_frames=7,
+    speech_threshold=0.45,
+    min_speech_ms=111,
+    min_silence_ms=251,
+    hard_gap_ms=3100,
+    single_segment_max_span_ms=6100,
+    single_segment_max_speech_ms=2100,
+    preferred_segment_ms=11000,
+    min_segment_ms=2200,
+    shortfall_weight=Decimal("1.234567890123456789e-2"),
+    excess_weight=Decimal("2e3"),
+    pause_weight=Decimal("0"),
+    padding_ms=75,
+)
+
+
+def test_main_maps_every_option_to_one_settings_value(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    task_directory = tmp_path / "task"
-    application = StubApplication(_success(task_directory))
+    application = StubApplication(_success(tmp_path / "task"))
     _install_application(monkeypatch, application)
-
-    status = cli.main(
-        [
-            str(tmp_path / "source.wav"),
-            str(task_directory),
-            "--max-segment-duration-seconds",
-            "30.009",
-        ]
+    arguments = [str(tmp_path / "source.wav"), str(tmp_path / "task")]
+    for name in CUSTOM_SETTINGS.__dataclass_fields__:
+        arguments.extend(["--" + name.replace("_", "-"), str(getattr(CUSTOM_SETTINGS, name))])
+    assert cli.main(arguments) == 0
+    assert application.commands[0].segmentation == CUSTOM_SETTINGS
+    assert (
+        application.commands[0].segmentation.shortfall_weight.as_tuple()
+        == CUSTOM_SETTINGS.shortfall_weight.as_tuple()
     )
-
-    assert status == 0
-    assert len(application.commands) == 1
-    assert application.commands[0].split_target_seconds == 30.009
-    assert application.commands[0].split_target_frames == 3_000
     capsys.readouterr()
 
 
-@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "0.009", "0", "-1", "not-a-number"])
+@pytest.mark.parametrize(
+    "option,value",
+    [
+        ("--max-segment-duration-seconds", "30"),
+        ("--smoothing-window-frames", "2"),
+        ("--min-speech-ms", "1.5"),
+        ("--speech-threshold", "nan"),
+        ("--shortfall-weight", "NaN"),
+        ("--pause-weight", "not-a-decimal"),
+    ],
+)
 def test_argument_failure_returns_status_two_before_application_is_built(
+    option: str,
     value: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    task_directory = tmp_path / "must-not-exist"
-    build_calls: list[None] = []
-
     def unexpected_build() -> StubApplication:
-        build_calls.append(None)
         raise AssertionError("argument validation must precede application construction")
 
-    monkeypatch.setattr(cli, "build_application", unexpected_build, raising=False)
-
-    status = cli.main(
-        [
-            str(tmp_path / "source.wav"),
-            str(task_directory),
-            "--max-segment-duration-seconds",
-            value,
-        ]
-    )
-
+    monkeypatch.setattr(cli, "build_application", unexpected_build)
+    task = tmp_path / "must-not-exist"
+    assert cli.main([str(tmp_path / "source.wav"), str(task), option, value]) == 2
     captured = capsys.readouterr()
-    assert status == 2
     assert captured.out == ""
     assert "usage:" in captured.err
-    assert "--max-segment-duration-seconds" in captured.err
     assert "Traceback" not in captured.err
-    assert build_calls == []
-    assert not task_directory.exists()
+    assert not task.exists()
+
+
+def test_help_lists_every_option_and_default_before_application_construction(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def unexpected_build() -> StubApplication:
+        raise AssertionError("help must precede application construction")
+
+    monkeypatch.setattr(cli, "build_application", unexpected_build)
+    assert cli.main(["--help"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    for name in SegmentationSettings.__dataclass_fields__:
+        assert "--" + name.replace("_", "-") in captured.out
+        assert f"(default: {getattr(SegmentationSettings(), name)})" in captured.out
+    assert "--max-segment-duration-seconds" not in captured.out
 
 
 @pytest.mark.parametrize("stage", sorted(FAILURE_STAGES))

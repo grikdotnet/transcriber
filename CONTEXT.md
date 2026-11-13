@@ -18,16 +18,19 @@ The normalized, complete audio timeline used for speech detection and segment cr
 _Avoid_: Prepared WAV, extracted audio, canonical sound file
 
 **Detected Speech Interval**:
-A chronological region of canonical audio identified as speech before it becomes an output artifact.
+A region of Canonical Audio identified as speech, recorded independently of Speech Segment boundaries, and used for segmentation and alignment.
 _Avoid_: Clip, chunk, segment
 
 **Speech Segment**:
-A validated, independently consumable portion of canonical audio corresponding to one detected speech interval.
+A validated, independently consumable portion of Canonical Audio covering one or more consecutive Detected Speech Intervals. A Speech Segment may include pauses and surrounding silence.
 _Avoid_: Chunk, slice
 
 **Segment Manifest**:
 The ordered description of the canonical audio and its speech segments, including references to their artifacts.
 _Avoid_: Index file, metadata file
+
+**Forced Alignment**:
+The assignment of timestamps to recognized text using audio. Repeated alignment may refine low-confidence timestamps using smaller audio ranges within a Speech Segment.
 
 **Split Target**:
 A preferred speech-segment duration that guides segmentation but does not impose a maximum duration.

@@ -11,6 +11,10 @@ from transcriber.infrastructure.process import CompletedProcessData
 DocumentT = TypeVar("DocumentT")
 
 
+class VadBoundary[T](Protocol):
+    def run(self, audio: Path) -> T: ...
+
+
 class ProcessExecutor(Protocol):
     def run(self, argv: Sequence[str], *, shell: bool = False) -> CompletedProcessData: ...
 

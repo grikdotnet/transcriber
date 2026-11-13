@@ -23,8 +23,8 @@ def _entry_point() -> Path:
     [
         [],
         ["only-source.wav"],
-        ["source.wav", "task", "--max-segment-duration-seconds", "nan"],
-        ["source.wav", "task", "--max-segment-duration-seconds", "0.009"],
+        ["source.wav", "task", "--max-segment-duration-seconds", "30"],
+        ["source.wav", "task", "--min-speech-ms", "0"],
         ["source.wav", "task", "--unknown-option"],
     ],
 )
