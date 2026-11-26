@@ -14,12 +14,15 @@ Sync Impact Report
 ## Core Principles
 
 ### I. Test-First Development
+
 Every behavioral code change MUST be test-first: write a test for the intended behavior before implementing the behavior, then add the minimum code needed to pass, then refactor when reasonable. Running test before implementation MAY be skipped.
 Bug fixes MUST start with a reproducing test; confirming the test's pre-fix failure is required.
 Refactors MUST start and end with the same relevant tests passing.
 Changed contracts, boundaries, integrations, and failure paths MUST have tests.
 
-Tests MUST prove the requested behavior. Tests MUST verify only behavior owned by this project. Tests MUST NOT attempt to verify third-party libraries, executables, services, or models, or results produced by the third-party dependencies. Tests covering third-party integrations MUST verify project-owned integration behavior, including input construction, output parsing, contract mapping, handling of errors, and malformed responses. Such tests MUST use controlled fixtures, fakes, or mocks where practical. Omit duplicate verification and no-op work.
+Tests MUST prove the requested behavior. Automated tests SHOULD NOT check for the absence of removed or obsolete behavior. Check such absence during implementation and validation instead. Add a permanent automated test only when the absence is itself a requirement, for example a security, privacy, or regression-critical constraint. Omit duplicate verification and no-op work.
+
+Tests MUST verify only behavior owned by this project. Tests MUST NOT attempt to verify third-party code, models, or results produced by dependencies. Tests covering third-party integrations MUST verify project-owned integration behavior, including input construction, output parsing, contract mapping, handling of errors, and malformed responses. Such tests MUST use controlled fixtures, fakes, or mocks where practical. 
 
 ### II. Enforced Architectural Boundaries
 Domain, application, infrastructure, and UI responsibilities MUST remain separate. Every new or changed class, standalone function, or package covered by `architecture/layers.md` MUST be categorized, and pass the Planning Architecture Gate.
@@ -101,4 +104,4 @@ Amendments MUST document their motivation, affected principles, impact, migratio
 
 Every implementation plan and code review MUST check constitution compliance. Reviewers MUST reject work lacking automated verification, task traceability, required architecture classification, or deterministic verification. Evidence of executing a test before implementation is NOT required. Complexity and claimed deviations MUST be resolved through a constitution amendment or design change; informal exceptions are forbidden.
 
-**Version**: 2.3.1 | **Ratified**: 2026-07-30 | **Last Amended**: 2026-11-17
+**Version**: 2.4.0 | **Ratified**: 2026-07-30 | **Last Amended**: 2026-11-28
