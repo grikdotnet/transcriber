@@ -5,6 +5,10 @@ spoken content as text.
 
 ## Language
 
+**Task Work Directory**:
+The folder that holds the artifacts that Tasks read and write for one processing of Source Media.
+_Avoid_: Project, workspace, output folder
+
 **Media Preparation Task**:
 One attempt to transform a source media item into canonical audio and speech segments.
 _Avoid_: Job, run, transcription task
@@ -89,7 +93,7 @@ The assignment of speaker identities to speech regions on the complete Canonical
 _Avoid_: Speaker recognition, transcription alignment
 
 **Diarization Task**:
-One attempt to assign speaker identities across Canonical Audio and correct the speaker activity using the prepared speech regions.
+One attempt to assign speaker identities across Canonical Audio.
 _Avoid_: Diarization job, transcription task
 
 **Speaker Activity**:

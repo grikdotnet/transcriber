@@ -4,6 +4,8 @@ Local command-line middleware that extracts one audio stream from a media file w
 
 This delivery supports separate CLI commands for Media Preparation, segment speech recognition, and speaker diarization. It does not provide a GUI, API, worker mode, or model downloading.
 
+See the [overview](docs/overview.md) for the application structure and processing pipeline.
+
 ## Requirements
 
 - Python 3.12 and `uv`
