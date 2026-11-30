@@ -62,7 +62,7 @@ This makes execution reviewable and safe to distribute among sub-agents.
 
 ## Sub-agents
 
-Prefer to divide implementation into sub-agent tasks with safe parallelization boundaries. Where sub-agents are used, the plan MUST define three distinct roles: Worker, Validator, and Orchestrator. Three roles for a given work item MUST be held by different agents. The plan MUST identify which Validator receive each Worker's result.
+Prefer to divide implementation into sub-agent tasks with safe parallelization boundaries. Where sub-agents are used, the task list MUST define three distinct roles: Worker, Validator, and Orchestrator. Three roles for a given work item MUST be held by different agents. The task list MUST identify which Validator receive each Worker's result.
 
 The root process acts as an Orchestrator.
 
@@ -104,4 +104,4 @@ Amendments MUST document their motivation, affected principles, impact, migratio
 
 Every implementation plan and code review MUST check constitution compliance. Reviewers MUST reject work lacking automated verification, task traceability, required architecture classification, or deterministic verification. Evidence of executing a test before implementation is NOT required. Complexity and claimed deviations MUST be resolved through a constitution amendment or design change; informal exceptions are forbidden.
 
-**Version**: 2.4.0 | **Ratified**: 2026-07-30 | **Last Amended**: 2026-11-28
+**Version**: 2.4.1 | **Ratified**: 2026-07-30 | **Last Amended**: 2026-11-30
